@@ -22,9 +22,6 @@ DOCS = ["README.md"] + sorted(str(p.relative_to(root)) for p in (root / "docs/gu
 EXAMPLES = sorted(str(p.relative_to(root)) for p in (root / "docs/examples").glob("*.cyr"))
 BUNDLE = "dist/pravash.cyr"
 TRAILER = "\nvar r = main();\nsys_exit_group(r);\n"
-# The stdlib resolver's notice on every build while hisab 3.4.1 (test scope) declares a sakshi package: the two are
-# the same file, and only hisab can drop its copy (port-parity §28).
-SAKSHI_LEAF_NOTICE = re.compile(r"refusing to overwrite stdlib leaf 'sakshi'")
 
 
 def blocks(text):
@@ -64,7 +61,7 @@ def build_and_run(label, src, out_dir):
     cyr.write_text(src)
     b = subprocess.run(["cyrius", "build", str(cyr.relative_to(root)), str(exe.relative_to(root))],
                        cwd=root, capture_output=True, text=True)
-    log = [ln for ln in (b.stdout + b.stderr).split("\n") if not SAKSHI_LEAF_NOTICE.search(ln)]
+    log = (b.stdout + b.stderr).split("\n")
     warn = [ln.strip() for ln in log if "warning" in ln.lower()]
     if b.returncode != 0 or warn:
         errs = [ln.strip() for ln in log if "error" in ln.lower()]
@@ -85,7 +82,7 @@ def style(ex, out_dir):
         return "not formatted (cyrius fmt --check)"
     copy = out_dir / (re.sub(r"[^A-Za-z0-9]+", "_", ex) + ".cyr")
     lint = subprocess.run(["cyrius", "lint", str(copy.relative_to(root))], cwd=root, capture_output=True, text=True)
-    log = [ln for ln in (lint.stdout + lint.stderr).split("\n") if not SAKSHI_LEAF_NOTICE.search(ln)]
+    log = (lint.stdout + lint.stderr).split("\n")
     if lint.returncode != 0 or not any(ln.strip() == "0 warnings" for ln in log):
         return "lint: " + " | ".join(ln.strip() for ln in log if ln.strip())[-200:]
     return None

@@ -7,8 +7,9 @@ consumers): what to declare, how each Rust idiom reads in Cyrius, and the delibe
 that handles it. [ADR 0002](../adr/0002-port-api-divergences.md) records every change in full, one row each.
 
 The physics doesn't change. For the same inputs, a 2.0 step computes what Rust 1.3.0 computes, except where 1.3.0 is
-inaccurate: where glibc misrounds, 2.0 gives the correctly rounded value, and the SPH neighbour keys are f64 (#7
-below); see [What stays the same](#what-stays-the-same).
+inaccurate: where glibc misrounds, 2.0 gives the correctly rounded value, the SPH neighbour keys are f64 (#7 below),
+and since 2.1.0 the shallow-water step doesn't slow water on a steep bed as a breaking wave, and keeps its volume (#14);
+see [What stays the same](#what-stays-the-same).
 
 Every `cyrius` block below compiles and runs against the shipped bundle: `python3 -I -B scripts/doc_examples.py .`
 wraps each fragment in a `main`, includes `dist/pravash.cyr`, and fails on a compile warning or a nonzero exit.
@@ -19,7 +20,7 @@ wraps each fragment in a `main`, includes `dist/pravash.cyr`, and fails on a com
 # your cyrius.cyml
 [deps.pravash]
 git = "https://github.com/MacCracken/pravash.git"
-tag = "2.0.1"
+tag = "2.1.0"
 modules = ["dist/pravash.cyr"]
 ```
 
@@ -44,7 +45,7 @@ consumer that wants it declares hisab itself and lists that file after the bundl
 The names are Rust's. Structs are `Pv<Name>` with methods (`solver.step(..)`), constructors and associated functions
 are `Pv<Name>_<name>` (`PvFluidConfig_water_2d`), free functions keep their names (`create_particle_block`,
 `total_kinetic_energy`), and enum members and constants carry `PV_`. Two free functions are renamed because one
-namespace serves pravash and its consumers: `sph::step` is `sph_step`, and `logging::init` is `logging_init`.
+namespace serves pravash and its consumers: `sph::step` is `sph_step`, and `logging::init` is `pv_logging_init`.
 
 | Rust 1.3.0 | Cyrius 2.0 |
 |---|---|
@@ -288,10 +289,11 @@ particles, a cell size not finite and above 0, or no memory for its scratch) (AD
 ### #9 JSON
 
 The 22 serde types read and write serde_json's documents: every document serde_json writes from Rust 1.3.0 decodes to
-the same bits, and every 2.0 document reads back exactly. An f64 is printed with bayan's Grisu2 digits, which round
-trip but aren't always serde_json's shortest form, so the text can differ in its digits (ADR 0002 #6, #10). Three
-documents serde_json reads are refused or read otherwise: an integer above `i64::MAX`, a repeated unknown field, and
-the integer `-0`, read as +0.
+the same bits, and since 2.1.0 the text a value is written as is serde_json's, byte for byte (in 2.0 the digits of a
+float could differ). A few documents that serde_json reads are refused: one with a size (`nx`, a count) above
+`i64::MAX`, and one that has, even inside a field pravash ignores, nesting past 128 levels, bytes that are not UTF-8 or
+a lone surrogate. 2.0 also refused an integer above `i64::MAX` in a float field and a repeated unknown field, and read
+the integer `-0` as +0 (ADR 0002 #6, #10).
 
 ```cyrius
 var config: PvFluidConfig = PvFluidConfig_water_2d();
@@ -310,9 +312,10 @@ if (is_ok(t2) == 1 || e2 != PV_ERR_DESERIALIZE) { return 1; }
 ### #10 Logging is sakshi
 
 The crate's 60 `tracing` spans and 12 warnings go through sakshi, the AGNOS logging library, with Rust's names and
-fields. `logging::init()`, `init_with_level(level)` and `init_profiling()` are `logging_init()`,
-`logging_init_with_level(level, len)` and `logging_init_profiling(&guard)`; `PRAVASH_LOG` takes Rust's filter syntax,
-and the profiling guard writes tracing-chrome's trace file. One difference shows without any setup: Rust with no
+fields. `logging::init()`, `init_with_level(level)` and `init_profiling()` are `pv_logging_init()`,
+`pv_logging_init_with_level(level, len)` and `pv_logging_init_profiling(&guard)` (2.0's names, without the `pv_`, still
+work until 3.0.0; another library in the program can take them, as goonj does); `PRAVASH_LOG` takes Rust's filter
+syntax, and the profiling guard writes tracing-chrome's trace file. One difference shows without any setup: Rust with no
 subscriber printed nothing, while sakshi's default prints warnings and errors to stderr, as every library on sakshi
 does. To keep pravash quiet, raise sakshi's level before the first call (ADR 0002 #28):
 
@@ -340,8 +343,8 @@ if (rc != 0 || str_len(text) == 0) { return 1; }                # ... api_key: S
 ### #12 Results are the same on every target
 
 This one needs no code change. Rust 1.3.0 promised the same bits only on one platform. 2.0 gives the same bits on
-x86_64 Linux, x86_64 Windows and aarch64, because every transcendental a step calls is pravash's own and correctly
-rounded (ADR 0002 #7).
+x86_64 Linux, x86_64 Windows and aarch64, because every transcendental a step calls is correctly rounded
+(ADR 0002 #7). The exception is a NaN's own bits: √−1 has its sign bit set on x86_64 and clear on aarch64.
 
 ### #13 Debug writes onto a builder
 
@@ -362,16 +365,33 @@ var regime = str_builder_new();
 if (flow_regime_debug(PV_FLOW_REGIME_LAMINAR, regime, 1) != 0) { return 1; }    # Rust: format!("{r:#?}")
 ```
 
+### #14 Shallow water on slopes and beside raised ground
+
+Since 2.1.0 `ShallowWater` leaves Rust's answers in two places, both wrong in 1.3.0 (ADR 0002 #30, #31):
+- **Breaking.** Rust calls a wet cell a breaking wave when its surface is steeper than `breaking_threshold`, so every
+  cell of an even sheet on a steep bed breaks and is slowed. The slope of the depth has to exceed the threshold as
+  well. Over level ground nothing changes.
+- **Volume.** Rust's default scheme lets a cell give water that it doesn't have, so the volume grows where water drains
+  off dry ground. It also loses water that flows onto a cell whose surface lies below its ground, and there are such
+  cells when the ground is raised after `PvShallowWater_new`. A cell now gives no more than it holds, a surface below its
+  ground counts as at the ground, and `interior_volume` stays the same whatever `dt` is. The finite-volume scheme
+  (`use_riemann`) is Rust's here: it keeps the volume at steps up to `cfl_dt(0.25)`, and a longer one can make water.
+
+The defaults are still Rust's. For water that runs down a slope, read the README's
+[known limitations](../../README.md#known-limitations) on `damping` and the cell size.
+
 ## What stays the same
 
 - **The physics.** The golden corpus replays Rust 1.3.0's own results for every module: single calls, single steps
-  and multi-step trajectories of each solver. Two kinds of rows are accepted under an ADR instead of matching
+  and multi-step trajectories of each solver. Three kinds of rows are accepted under an ADR instead of matching
   Rust's bits ([port-parity.md](../development/port-parity.md)): those the f64 neighbour keys change (#7), checked
-  against validate.py's f64 transcription instead, and those where glibc misrounds one of `exp`, `ln`, `log10`,
-  `powf`, `sin`, `cos`, `atan2` or `hypot`, checked against MPFR-corrected rows
+  against validate.py's f64 transcription instead; since 2.1.0, those that two repairs of the shallow-water step change
+  (#14), checked against its transcription of the repaired step; and those where glibc misrounds one of `exp`, `ln`,
+  `log10`, `powf`, `sin`, `cos`, `atan2` or `hypot`, checked against MPFR-corrected rows
   ([ADR 0004](../adr/0004-correct-rounding-is-the-accuracy-target.md)). Rust's std calls glibc, and 2.0 computes the
   correctly rounded value, so a trajectory can drift from Rust's from that step on.
-- **Defaults and constants** are Rust's, generated from Rust 1.3.0.
+- **Defaults and constants** are Rust's, generated from Rust 1.3.0. Gravity is its 9.81 too; `PV_STANDARD_GRAVITY` is
+  the conventional 9.80665, for programs that want pravash to agree with a library on it.
 - **Validation**: each config check and each refusal is Rust's, with the same error variant as a code.
 - **The tests**: all 405 Rust tests are ported or accounted for in the
   [Rust-test ledger](../development/rust-test-ledger.md).

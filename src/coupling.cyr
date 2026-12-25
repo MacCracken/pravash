@@ -501,7 +501,7 @@ fn _pv_drag_mean(b: *PvRigidBody, sx: f64, sy: f64, sz: f64, count, fluid_densit
     var s2: f64 = ((rx * rx) + (ry * ry)) + (rz * rz);
     var speed: f64 = f64_sqrt(s2);
     var tiny: f64 = 0x3BC79CA10C924223;   # 1e-20
-    if (speed <= tiny || _pv_is_finite(speed) == 0) { return PvVec3_zero(); }
+    if (speed <= tiny || f64_is_finite(speed) == 0) { return PvVec3_zero(); }
     var ux: f64 = rx / speed;
     var uy: f64 = ry / speed;
     var uz: f64 = rz / speed;
@@ -599,7 +599,7 @@ fn drag_from_particles_indexed(body: *PvRigidBody, ps: *PvFluidParticle, n, grid
     var qr: f64 = sample_radius + br;
     var qi: f64 = qr * inv;
     var qc: f64 = f64_ceil(qi);
-    var cr = _pv_as_i64(qc);
+    var cr = f64_to_i64_sat(qc);
     var c: _PvSdCtx;
     _pv_body_sd_ctx(&c, body);
     var d: _PvDragCtx;

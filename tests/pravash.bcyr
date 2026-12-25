@@ -87,7 +87,7 @@ fn _bench_binary(name, id) {
         elif (id == 3) { r = ganita_f64_pow(x, y); }
         elif (id == 4) { r = _pv_atan2(x, y); }
         elif (id == 5) { r = ganita_f64_atan2(x, y); }
-        elif (id == 6) { r = _pv_fmod(x, y); }
+        elif (id == 6) { r = ganita_f64_fmod(x, y); }
         g_sink = g_sink ^ _pv_bits(r);
     }
     bench_batch_stop(b, NS);
@@ -148,7 +148,7 @@ fn bench_math() {
     _bench_binary("math/atan2_ganita", 5);
     # x % y: the periodic grid sampler's wrap, a backtraced coordinate against the grid size (M3).
     _bench_args(-200.0, 200.0, 4.0, 64.0);
-    _bench_binary("math/fmod_stand_in", 6);
+    _bench_binary("math/fmod", 6);
     return 0;
 }
 
@@ -2198,7 +2198,7 @@ fn bench_logging_b() {
     return 0;
 }
 
-# M8 part d: Rust's Debug text (src/fmtf.cyr, src/debug.cyr), each iteration into a fresh builder as Rust's
+# M8 part d: Rust's Debug text (src/debug.cyr), each iteration into a fresh builder as Rust's
 # `format!` makes a fresh String. The Rust side is scripts/probes/rust/src/bin/bench_debug_d.rs.
 fn bench_debug_d() {
     var mix[64];

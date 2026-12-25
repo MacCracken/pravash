@@ -12,15 +12,10 @@
 # or whose channels don't block (THREADS_CONCURRENT or CHAN_BLOCKING 0: agnos, cx), and wherever a pool can't be
 # started, there is no pool and the work runs serially, which gives the same bits.
 #
-# The pool loads crmath's tables before it starts any worker: they fill lazily behind a plain flag, which two
-# workers could otherwise race on (ADR 0004, port-parity §6).
-#
-# A pool stops cleanly, but it can't return everything it took from the stdlib's bump heap: each worker's 24-byte
-# handle and 4,096-byte TLS block (`thread_join` keeps them) and the channels (there is no `chan_free`), 12,792 bytes
-# for a pool of 4. A pool starts once per thread-count change, never per step, so a step's heap stays flat; a
-# `set_threads` with an unchanged count keeps its pool. A pool holds at most _PV_POOL_MAX threads.
-# UPSTREAM(L17): cyrius:docs/development/issues/2026-11-13-thread-handle-tls-and-channels-never-freed.md
-#   free each worker's handle, TLS block and channel on stop once the stdlib can; parity: none (the pool changes no bit)
+# A pool gives back everything it took when it stops: its records, its channels, and each worker's handle and thread
+# block (`thread_join`, `chan_free`; before cyrius 6.7.22 a pool of 4 left 12,792 bytes behind). A pool starts once
+# per thread-count change, never per step; a `set_threads` with an unchanged count keeps its pool. A pool holds at most
+# _PV_POOL_MAX threads.
 
 # The most threads a pool starts: a larger count runs on this many, which gives the same bits. It keeps the pool's
 # sizes (m · 16 bytes) far from overflow.
@@ -67,11 +62,15 @@ fn _pv_pool_worker(arg): i64 {
     return 0;
 }
 
-# Stops the first `started` workers of *pool and releases its blocks (not its channels: see the file comment).
+# Stops the first `started` workers of *pool and releases it: its channels once every worker has ended, then its blocks.
 fn _pv_pool_stop(pool: *_PvPool, started) {
     for (var w = 0; w < started; w = w + 1) { chan_send(load64(pool.jobs + w * 8), 0); }
     for (var w2 = 0; w2 < started; w2 = w2 + 1) { thread_join(load64(pool.handles + w2 * 8)); }
-    if (pool.jobs != 0) { fl_free(pool.jobs); }
+    if (pool.jobs != 0) {
+        for (var w3 = 0; w3 < pool.threads - 1; w3 = w3 + 1) { chan_free(load64(pool.jobs + w3 * 8)); }
+        fl_free(pool.jobs);
+    }
+    chan_free(pool.done);
     if (pool.handles != 0) { fl_free(pool.handles); }
     if (pool.args != 0) { fl_free(pool.args); }
     fl_free(pool);
@@ -86,7 +85,6 @@ fn _pv_pool_stop(pool: *_PvPool, started) {
 fn _pv_pool_new(threads): i64 {
     if (threads <= 1 || THREADS_CONCURRENT == 0 || CHAN_BLOCKING == 0) { return 0; }
     if (threads > _PV_POOL_MAX) { threads = _PV_POOL_MAX; }
-    _pv_cr_load();
     var p = fl_alloc(sizeof(_PvPool));
     if (p == 0) { return 0; }
     var pool: *_PvPool = _pv_as_pool(p);
@@ -100,6 +98,9 @@ fn _pv_pool_new(threads): i64 {
     pool.ctx = 0;
     pool.lo = 0;
     pool.hi = 0;
+    if (pool.jobs != 0) {
+        for (var w0 = 0; w0 < m; w0 = w0 + 1) { store64(pool.jobs + w0 * 8, 0); }
+    }
     if (pool.jobs == 0 || pool.handles == 0 || pool.args == 0 || pool.done == 0) {
         _pv_pool_stop(pool, 0);
         return 0;

@@ -91,7 +91,7 @@ fn PvFlipSolver_new(nx, ny, dx: f64, flip_ratio: f64, out: *PvFlipSolver): Resul
     out.ny = 0;
     # nx and ny are usizes: a word at or above 2^63 reads negative, and is a size Rust accepts until nx·ny.
     if ((nx >= 0 && nx < 4) || (ny >= 0 && ny < 4)) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
-    if (dx <= 0.0 || _pv_is_finite(dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (dx <= 0.0 || f64_is_finite(dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
     var ov = _pv_fg_mul_class(nx, ny);
     if (ov == 2) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
     if (ov == 1) { return Err(PV_ERR_OUT_OF_MEMORY); }
@@ -109,7 +109,7 @@ fn PvFlipSolver_new(nx, ny, dx: f64, flip_ratio: f64, out: *PvFlipSolver): Resul
     out.ny = ny;
     out.dx = dx;
     var r: f64 = 0.95;
-    if (_pv_is_finite(flip_ratio) == 1) { r = _pv_clamp(flip_ratio, 0.0, 1.0); }
+    if (f64_is_finite(flip_ratio) == 1) { r = _pv_clamp(flip_ratio, 0.0, 1.0); }
     out.flip_ratio = r;
     return Ok(0);
 }
@@ -185,7 +185,7 @@ fn _pv_flip_p2g(s: *PvFlipSolver, ps: *PvFluidParticle, n) {
             c3 = load64(ac + pi * 32 + 24);
         }
         var mass: f64 = zero;
-        if (p.mass > 0.0 && _pv_is_finite(p.mass) == 1) { mass = p.mass; }
+        if (p.mass > 0.0 && f64_is_finite(p.mass) == 1) { mass = p.mass; }
         var pvx: f64 = p.velocity.x;
         var pvy: f64 = p.velocity.y;
         for (var k = 0; k < 4; k = k + 1) {
@@ -395,8 +395,8 @@ impl PvFlipSolver {
     fn step(self, ps: *PvFluidParticle, n, gravity: PvVec3, dt: f64): Result {
         var trace = _pv_span(_PV_LOG_COUPLING, "flip::step", "n", n, 0, 0, 0, 0);
         if (_pv_flip_whole(self) == 0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
-        if (_pv_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
-        if (_pv_is_finite(self.flip_ratio) == 0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
+        if (f64_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
+        if (f64_is_finite(self.flip_ratio) == 0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
         var nx = self.nx;
         var ny = self.ny;
         if (self.use_apic == 1 && self.apic_c.len != 4 * n) {
@@ -486,7 +486,7 @@ impl PvFlipSolver {
                 store64(vy + m * 8, _pv_bits(nuy));
             }
         }
-        # Every node finite: x − x is 0 for a finite x and NaN otherwise (`_pv_is_finite`, written out: `#inline`
+        # Every node finite: x − x is 0 for a finite x and NaN otherwise (`f64_is_finite`, written out: `#inline`
         # declines it).
         for (var q = 0; q < cells; q = q + 1) {
             var fx: f64 = load64(vx + q * 8);

@@ -98,6 +98,8 @@ row's note: one bit of a golden sqrt row, a 1-ulp change to one generated consta
 (x86_64 PE, under wine), and with `--aarch64` (aarch64 Linux, under qemu). Each run is warning-free. Beside the
 histograms, the harness prints a **digest** per function: a 64-bit FNV-1a fold of every output word the port
 returns, in row order. Equal digests mean bit-identical results on every row, which histograms alone can't show.
+(Corrected 2026-12-24: that fold missed a sign bit that changed in an even number of words, and one NaN is as good as
+another in these rows. 2.1.0 folds differently, so §33 has other values than the tables here and in §6.)
 
 **Result: every dispatched function gives the same bits on all three targets.**
 
@@ -199,7 +201,8 @@ pinned with `taskset` and repeated where noted. The box is shared, so difference
 ### 4.2 Particle layout and vector form (`p2_layout.bcyr`)
 
 One SPH density pass: 4,096 particles, 141,376 candidate pairs, the sum in Rust's order. All four forms give
-**the same bits** (digest `0xb7fa6660c11c64c7`). Three pinned runs, load average under 1.6:
+**the same bits** (digest `0xb7fa6660c11c64c7`; `0x88ebea76b6850d1b` with §33's fold). Three pinned runs, load
+average under 1.6:
 
 | Form | Per pass | Per pair | vs (a) |
 |---|---|---|---|
@@ -382,7 +385,7 @@ x86_64 ELF, x86_64 PE and aarch64, warning-free, and under `--bounds`. On each o
 corrected outputs and not glibc's. The pending rows are only the SPH cell key (M4).
 
 The digests are identical on all three targets for every dispatched function; the native shadows differ on aarch64
-by design (§2.2):
+by design (§2.2). They are of the fold that §33 replaced:
 
 | Digest | All three targets |
 |---|---|
@@ -2098,7 +2101,8 @@ It covers 57,575 rows with 0 failures, in about 100 s.
 
 **Result:**
 - **The port.** Every row matches but the autodiff's, which are class D:
-  - 310 gradient components agree bit for bit, 34 differ by 1 ulp, 9 by 2, 6 by 3–16 and 1 by 19.
+  - 310 gradient components agree bit for bit, 34 differ by 1 ulp, 9 by 2, 6 by 3–16 and 1 by 19. (On x86_64, with hisab
+    3.4.1; §33 has aarch64's and hisab 3.6.0's.)
   - All four past 3 ulp are function 2's ∂/∂h, the poly6 kernel, which has no transcendentals. Its h-gradient sums
     terms of opposite sign along three paths (h², h³, h⁹), so the cancellation magnifies the difference between the
     tapes' accumulation orders: 3.4.1's sweep against 1.4.0's.
@@ -2430,7 +2434,7 @@ characters.
 - and, new for the release, every suite on PE and aarch64, not only the corpus.
 
 All pass. Each target runs 1,437 checks, and the corpus gives 67,276 rows ok, 728 accepted and 3 pending on each, with
-the same bits.
+the same bits. (Corrected 2026-12-24: but for seven rows of the autodiff gradient on aarch64, and for NaN, §33.)
 
 **What the first run found.** Two checks failed on PE: the trace-file tests (`logging_trace_file`,
 `doc_init_profiling`) asserted that `sys_chdir("build")` succeeds. The stdlib's Windows build doesn't wire `chdir`,
@@ -2464,3 +2468,97 @@ parts' release audits should have caught the job; none did.
 
 **Cleanup.** The scaffold's `tests/pravash.tcyr` smoke test is gone; its comment said the parity harness replaces it
 at M0 step 7.
+
+## 33. 2.1.0: the rows against 2.0.1, NaN results, and the digests (2026-12-24)
+
+**Method.** 2.0.1 built by cyrius 6.7.18 and 2.1.0 built by 6.7.24, each with its own stdlib and hisab. A copy of the
+replay in each prints every row's outputs as a hash, in two forms: on the bits as they are, and with any NaN taken for
+any other. x86_64 ELF runs natively, PE under wine and aarch64 under qemu.
+
+**The rows.** 68,004 rows have an answer in both (the other three were pending in 2.0.1).
+
+| Rows with other bits | x86_64 ELF | x86_64 PE | aarch64 | What moved them |
+|---|---|---|---|---|
+| `ShallowWater::step` 7, `is_breaking` 2 | 9 | 9 | 9 | ADR 0002 #30 and #31 |
+| `KernelDerivatives::autodiff_gradient` | 6 | 6 | 13 | hisab 3.6.0, by 1 ulp a component |
+| `f64::sin`, `cos` and `sin_cos` 4 each, `f64::powf` 2 | 14 | 14 | 0 | ganita's NaN: only the sign bit |
+
+**The shallow-water step's volume** (ADR 0002 #31), as `interior_volume` counts it:
+- **The rows:** in the seven `step` rows that moved, 1.3.0's own outputs hold from 0.03 % less to 1.2 % more water than
+  the inputs. The derived outputs hold the same to 1e-16 of it.
+- **60,000 random basins,** one step each, half of them with cells whose surface lies below their ground, at 0.01 to 100
+  times `cfl_dt(1)`: on the default path (29,948) the volume moves by 4e-12 of itself at most. With `use_riemann` it
+  moves by 4e-13 at most up to `cfl_dt(0.25)`, in 5,037 basins; between that and `cfl_dt(0.5)` 28 of 4,968 gain water,
+  up to 2.4 %, and past `cfl_dt(1)` most do.
+- **Against 2.0.1,** on 40,000 other basins, one step each without the breaking dissipation (#30), half of them with
+  cells whose surface lies below their ground, at 0.01 to 100 times `cfl_dt(1)` and at most 1 s:
+  - with `use_riemann` every step (19,902) has 2.0.1's bits;
+  - on the default path so has every one in which no cell is asked for more water than it held at the start and no
+    surface lies below its ground (780). What flows in during the step doesn't count, so water that passes through a
+    thin cell can change a step too. The 9,323 with no such surface in which a cell is asked for too much all have other
+    bits, and in 5,244 of them no cell that held water ends empty, in either version.
+
+**The gradient.** hisab 3.6.0 takes its sines, cosines, exponentials and powers correctly rounded. With hisab 3.4.1 put
+back, 2.1.0 gives 2.0.1's bits on x86_64 on all 144 rows, so neither the compiler nor the tape's new memory has a part.
+- On x86_64 one component moved in each of the six rows. Against the exact derivative (60 digits) five errors fell, from
+  0.54–0.82 ulp to 0.18–0.46, and one rose, from 0.15 to 0.85.
+- The distances from 1.3.0, of 360 components: 314 at 0 ulp, 30 at 1, 9 at 2, 6 at 3–16 and 1 at 19, on all three
+  targets. 2.0.1 had 310 and 34 at 0 and 1 on x86_64, and 300 and 44 on aarch64: seven rows were other numbers there,
+  since hisab 3.4.1's functions were the target's own.
+
+**Between targets.** In 2.1.0 no row has another number on aarch64 or PE than on x86_64 ELF. 593 rows hold a NaN whose
+own bits are other ones on aarch64, 280 of them `f64::sqrt`'s: an invalid operation makes a NaN with the sign bit set on
+x86_64 and clear on aarch64. PE has ELF's bits on every row, NaN included.
+
+**The math helpers beyond the rows.** The functions of `src/mathx.cyr` (but `powi2`, `powi8`'s first step), with the
+fmod, the predicates and the casts that 2.0.1 had there, in both releases on x86_64:
+- 1,000,000 random arguments and 52 special ones, among them ±0, ±∞, quiet and signalling NaN with and without a
+  payload, and the smallest and largest doubles;
+- for two arguments, 1,000,000 random pairs and all 2,704 pairs of the special ones.
+
+On aarch64 both releases ran 40,000 random arguments or pairs and the same special ones. The results:
+- **Numbers:** every result of 2.1.0 that is a number has 2.0.1's bits. pow(1, sNaN) and pow(sNaN, ±0) were 1 and are
+  the NaN, quieted.
+- **sin, cos, sin_cos of ±∞, and pow of a negative number to a power that is not an integer:** 0x7FF8000000000000, which
+  2.0.1 gave on aarch64. On x86_64 it gave 0xFFF8000000000000.
+- **exp, ln, log10, sin, cos, sin_cos and cbrt of a signalling NaN** return it quieted, and returned it as it was.
+- **hypot, pow and atan2 of a quiet NaN and then a signalling one** return the first on aarch64 too, where 2.0.1
+  returned the second.
+- **min, max, clamp, fmod, the predicates, the saturating casts, `to_radians` and `powi8`:** the same bits on every
+  argument.
+- **2.1.0 on x86_64 against aarch64:** the same bits from every one of these functions, NaN included.
+
+**The digests.** The old fold was h = (h ⊕ word) × the FNV prime. A product carries a difference only upward, so one in
+bit 63, an f64's sign, reached only bit 63 of the digest, and two cancelled. The digests of sin, cos, sin_cos and powf
+were the same in the two releases although 4, 4, 4 and 2 of their rows had changed, and the class A/B digest was the same
+on x86_64 and aarch64 although 280 of its rows differ. Now the high half is folded into the low after each product, and
+any NaN counts as one value, as in class A. The harness checks both rules on words of its own; taking out the shift, the
+NaN rule or its limit to f64 words fails it.
+- **The same fault** was in the probes `p2_layout` and `p6_pool`, which fold alike now. In p2_layout every form still
+  gives one digest, and in p6_pool every thread count at each size.
+- **`tests/crmath.tcyr`'s digests** of 16,000 seeded results (new in 2.1.0) are h = 31h + bits with the same fold after
+  it. Their values are computed from MPFR's results. With the signs of the first two of the 2,000 sines flipped the
+  digest fails; without the fold it passes.
+
+| Digest | 2.1.0 on x86_64 ELF, x86_64 PE and aarch64; 2.0.1 on x86_64 ELF |
+|---|---|
+| `const` | `0x768ddbbe1ddc0ed6` |
+| `f64::sin_cos` | `0xf261f6f9cdca63d7` |
+| `f64::sin` | `0xcf07265febde2d83` |
+| `f64::cos` | `0x1b971f19cbd12ab7` |
+| `f64::atan2` | `0xa1500a3882d28cb6` |
+| `f64::hypot` | `0x634eb1bb87b1b4a1` |
+| `f64::exp` | `0x94a427fd97cee808` |
+| `f64::ln` | `0x877d08fe060d580d` |
+| `f64::log10` | `0xbfcd4094000b8990` |
+| `f64::powf` | `0xaaa910e13e29810c` |
+| `f64::cbrt` | `0x51f2154238c74943` |
+| class A/B math rows | `0x96791204a6a996aa` |
+
+The native shadows, which are x87 on x86_64 and the polyfills on aarch64, differ there as in §2.2:
+
+| Shadow | x86_64 ELF and PE | aarch64 |
+|---|---|---|
+| `f64_exp` | `0xef575d9b7356a3c4` | `0x3230e363418061b6` |
+| `f64_ln` | `0x877d08fe060d580d` (the dispatched ln's) | `0xe4c3e66f0e539a0c` |
+| ganita's own atan2 | `0x4bf5054f32e92132` | `0x4628a78c58f586ec` |

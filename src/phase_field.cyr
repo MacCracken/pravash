@@ -54,7 +54,7 @@ fn PvPhaseField_drop(p: *PvPhaseField) {
 fn PvPhaseField_new(nx, ny, dx: f64, out: *PvPhaseField): Result {
     _pv_pf_zero(out);
     if ((nx >= 0 && nx < 4) || (ny >= 0 && ny < 4)) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
-    if (dx <= 0.0 || _pv_is_finite(dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (dx <= 0.0 || f64_is_finite(dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
     if (_pv_fg_mul_class(nx, ny) != 0) { return Err(PV_ERR_OUT_OF_MEMORY); }
     var n = nx * ny;
     var f: *PvColumn = _pv_pf_col(out, 0);
@@ -154,7 +154,7 @@ impl PvPhaseField {
     #must_use
     fn step(self, vx, vx_len, vy, vy_len, dt: f64): Result {
         var trace = _pv_span(_PV_LOG_PHASE_FIELD, "phase_field::step", "nx", self.nx, "ny", self.ny, 0, 0);
-        if (_pv_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
+        if (f64_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
         var nx = self.nx;
         var ny = self.ny;
         if (nx != 0 && ny != 0 && (nx < 0 || ny < 0 || nx > 0x7FFFFFFFFFFFFFFF / ny)) {

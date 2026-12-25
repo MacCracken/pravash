@@ -9,9 +9,10 @@
 #   `v[i]` panics;
 # - an allocation failure leaves the column as it was and returns 0, where Rust's `push` aborts.
 #
-# UPSTREAM(L13): cyrius:docs/development/issues/2026-11-11-vec-keeps-outgrown-buffer-and-aborts.md
-#   replace with the stdlib `vec` once `vec_push_a` frees the outgrown buffer through its Allocator and an
-#   out-of-range access returns instead of aborting; parity: the ParticleSoa rows of tests/golden/common.tsv.
+# UPSTREAM(L13): cyrius:docs/development/issues/archived/2026-11-11-vec-keeps-outgrown-buffer-and-aborts.md
+#   the stdlib `vec` frees the buffer it outgrows and has `vec_free_a`, `vec_try_get` and `vec_try_set` since cyrius
+#   6.7.21. It is a pointer to a block of its own, and a `PvColumn` is a value inside pravash's public structs, so
+#   replacing it is a breaking change, for 3.0.0; parity: the ParticleSoa rows of tests/golden/common.tsv.
 
 struct PvColumn { data; len; cap; }
 

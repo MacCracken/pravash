@@ -207,7 +207,7 @@ fn test_flip() {
     var ft, fv = sf.step(fpp, 1, o, 0.01);
     var pt, pv = sp.step(ppp, 1, o, 0.01);
     assert(is_ok(ft) == 1 && is_ok(pt) == 1, "both Ok");
-    assert(_pv_is_finite(fpp.velocity.x) == 1 && _pv_is_finite(ppp.velocity.x) == 1, "both finite");
+    assert(f64_is_finite(fpp.velocity.x) == 1 && f64_is_finite(ppp.velocity.x) == 1, "both finite");
     fl_free(fb);
     fl_free(pb);
     PvFlipSolver_drop(&sf);
@@ -533,7 +533,7 @@ fn test_layout() {
     return 0;
 }
 
-# Cyrius-only: `PvNeighborGrid_build` takes the cell sizes hisab 3.4.1's `spatial_hash_new` takes.
+# Cyrius-only: `PvNeighborGrid_build` takes the cell sizes hisab's `spatial_hash_new` takes.
 fn test_grid_build() {
     test_group("grid_build_cell_size_rule");
     var pb = particles(3);

@@ -50,9 +50,18 @@ fn has(p, n, w): i64 {
 # Rust's `#[cfg(test)] mod tests`.
 fn test_rust() {
     test_group("init_does_not_panic");
-    assert_eq(logging_init(), 1, "the first init installs");
-    assert_eq(logging_init(), 0, "a second changes nothing (Rust's try_init)");
-    assert_eq(logging_init_with_level("trace", 5), 0, "nor does init_with_level after it");
+    assert_eq(pv_logging_init(), 1, "the first init installs");
+    assert_eq(pv_logging_init(), 0, "a second changes nothing (Rust's try_init)");
+    assert_eq(pv_logging_init_with_level("trace", 5), 0, "nor does init_with_level after it");
+    assert_eq(logging_init(), 0, "2.0's name is the same function");
+    assert_eq(logging_init_with_level("trace", 5), 0, "and its init_with_level");
+    _pv_log_init_done = 0;
+    assert_eq(logging_init_with_level("pravash::sph=trace", 18), 1, "which installs what it is given");
+    assert_eq(_pv_log_level(_PV_LOG_SPH), _PV_LOG_TRACE, "sph at trace");
+    assert_eq(_pv_log_level(_PV_LOG_VOF), 0, "and nothing else");
+    _pv_log_init_done = 0;
+    assert_eq(logging_init(), 1, "and so does logging_init");
+    assert_eq(_pv_log_level(_PV_LOG_VOF), 3, "every target at info");
     # Back to a consumer's view for the groups below: no pravash filter, sakshi to stderr at INFO.
     _pv_log_filtered = 0;
     var o = sakshi_set_output_fd(2);
@@ -167,7 +176,12 @@ fn test_trace_file() {
     var moved = sys_chdir("build");
     var g: PvFlushGuard;
     _pv_log_init_done = 0;
-    assert_eq(logging_init_profiling(&g), 1, "the trace started");
+    assert_eq(_pv_tr_buf, 0, "no buffer before a trace");
+    # The last trace of a process keeps nothing: with the freelist's poison mode on, its live blocks are counted.
+    var pm = fl_poison_enable();
+    var live = fl_live_count();
+    assert_eq(pv_logging_init_profiling(&g), 1, "the trace started");
+    assert(_pv_tr_buf != 0 && fl_live_count() == live + 1, "with one block for its buffer");
     assert(g.active == 1 && g.fd >= 0, "and its writer installed");
     var sw: PvShallowWater;
     var st, sv = PvShallowWater_new(3, 3, 0.1, 1.0, &sw);
@@ -177,6 +191,31 @@ fn test_trace_file() {
     g.flush();
     PvFlushGuard_drop(&g);
     assert(g.fd < 0 && g.active == 0, "closed");
+    assert(_pv_tr_buf == 0 && fl_live_count() == live, "and the buffer given back");
+    # With no memory for the buffer there is no trace and no file: the path still names the first one.
+    var np[64];
+    memcpy(&np, _pv_trace_path(), strlen(_pv_trace_path()) + 1);
+    _pv_log_init_done = 0;
+    var fa = fl_fail_after(0);
+    var g0: PvFlushGuard;
+    var none = pv_logging_init_profiling(&g0);
+    fa = fl_fail_after(0 - 1);
+    assert(none == 0 && g0.fd < 0 && _pv_tr_fd < 0, "refused without memory");
+    assert(strlen(&np) == strlen(_pv_trace_path()) && memeq(&np, _pv_trace_path(), strlen(&np)) == 1, "no file made");
+    assert_eq(_pv_log_init_done, 0, "and no init counted");
+    # Nor where no file can be made: in /proc, on the targets that have one and a chdir.
+    if (moved == 0) {
+        var home = file_open(".", O_RDONLY, 0);
+        if (home >= 0 && sys_chdir("/proc") == 0) {
+            none = pv_logging_init_profiling(&g0);
+            assert_eq(sys_fchdir(home), 0, "back in build/");
+            assert(none == 0 && g0.fd < 0 && _pv_tr_buf == 0 && _pv_tr_fd < 0, "refused without a file");
+            assert_eq(fl_live_count(), live, "and the buffer given back");
+        }
+        var hc = file_close(home);
+    }
+    _pv_log_init_done = 1;
+    pm = fl_poison_disable();
     var path = _pv_trace_path();
     assert(strlen(path) > 11 && memeq(path, "trace-", 6) == 1, "trace-<µs>.json");
     var buf = fl_alloc(65536);
@@ -197,9 +236,9 @@ fn test_trace_file() {
     var del = sys_unlink(path);
     var t0 = _pv_span(_PV_LOG_SHALLOW, "shallow::step", 0, 0, 0, 0, 0, 0);
     assert(t0 == 0, "after the guard, pravash traces nothing");
-    assert_eq(logging_init(), 0, "and init_profiling counted as the init");
+    assert_eq(pv_logging_init(), 0, "and init_profiling counted as the init");
     var g2: PvFlushGuard;
-    assert_eq(logging_init_profiling(&g2), 1, "a second trace file");
+    assert_eq(logging_init_profiling(&g2), 1, "a second trace file, by 2.0's name");
     assert(g2.active == 0, "written empty: a subscriber was already set");
     PvFlushGuard_drop(&g2);
     var n2 = file_read_all(_pv_trace_path(), buf, 65535);
@@ -220,7 +259,7 @@ fn test_doc() {
     var moved = sys_chdir("build");
     _pv_log_init_done = 0;
     var guard: PvFlushGuard;
-    var started = logging_init_profiling(&guard);
+    var started = pv_logging_init_profiling(&guard);
     var sw: PvShallowWater;
     var st, sv = PvShallowWater_new(4, 4, 0.1, 1.0, &sw);
     for (var k = 0; k < 3; k = k + 1) {
@@ -263,6 +302,7 @@ fn test_hardening() {
     assert_eq(load64(&lv + _PV_LOG_SPH * 8), _PV_LOG_WARN, "and sph is WARN (every target `info` before 2.0.1)");
 
     test_group("hardening_trace_text_is_json");
+    _pv_tr_buf = fl_alloc(_PV_TR_CAP);
     _pv_tr_len = 0;
     var tb[8];
     store8(&tb, 97);
@@ -270,21 +310,33 @@ fn test_hardening() {
     store8(&tb + 2, 98);
     store8(&tb + 3, 255);
     _pv_tr_str(&tb, 4);
-    assert(_pv_tr_len == 16 && memeq(&_pv_tr_buf, "\"a\\u000ab\\u00ff\"", 16) == 1,
+    assert(_pv_tr_len == 16 && memeq(_pv_tr_buf, "\"a\\u000ab\\u00ff\"", 16) == 1,
       "a control byte and a byte past ASCII are \\u00XX");
+    _pv_tr_len = _PV_TR_CAP - 1;
+    _pv_tr_put("y");
+    assert_eq(_pv_tr_len, _PV_TR_CAP, "the buffer takes its last byte");
+    _pv_tr_put("z");
+    assert(_pv_tr_len == 1 && load8(_pv_tr_buf) == 122, "and is written out before the next");
     _pv_tr_len = 0;
+    fl_free(_pv_tr_buf);
+    _pv_tr_buf = 0;
+    _pv_tr_put("x");
+    assert_eq(_pv_tr_len, 0, "with no trace open there is nowhere to write, and nothing is written");
 
     test_group("hardening_second_trace_while_one_is_open");
     var moved = sys_chdir("build");
+    var pm = fl_poison_enable();
+    var live = fl_live_count();
     var g1: PvFlushGuard;
-    assert_eq(logging_init_profiling(&g1), 1, "a trace");
+    assert_eq(pv_logging_init_profiling(&g1), 1, "a trace");
     var p1[64];
     memcpy(&p1, _pv_trace_path(), strlen(_pv_trace_path()) + 1);
     var t0 = clock_epoch_ns() / 1000;
     while (clock_epoch_ns() / 1000 == t0) { var spin = 0; }   # the next name is a microsecond later
     var g2: PvFlushGuard;
-    assert_eq(logging_init_profiling(&g2), 1, "a second while the first is open");
+    assert_eq(pv_logging_init_profiling(&g2), 1, "a second while the first is open");
     assert(g2.fd < 0 && g2.active == 0 && _pv_tr_fd == g1.fd, "written and closed at once; the first goes on");
+    assert_eq(fl_live_count(), live + 1, "with one buffer between them");
     var buf = fl_alloc(256);
     var n2 = file_read_all(_pv_trace_path(), buf, 255);
     assert(n2 == 4 && memeq(buf, "[\n\n]", 4) == 1, "the second is `[\\n\\n]`");
@@ -295,6 +347,8 @@ fn test_hardening() {
     assert(PvFlushGuard_drop(&g1) < 0, "and by the drop");
     var del1 = sys_unlink(&p1);
     fl_free(buf);
+    assert_eq(fl_live_count(), live, "which the drop gives back");
+    pm = fl_poison_disable();
     if (moved == 0) { var back = sys_chdir(".."); }
 
     test_group("hardening_negative_phase_warns");

@@ -113,7 +113,7 @@ fn put(p, i, v: f64) {
 fn all_finite(p, n): i64 {
     for (var i = 0; i < n; i = i + 1) {
         var x: f64 = load64(p + i * 8);
-        if (_pv_is_finite(x) == 0) { return 0; }
+        if (f64_is_finite(x) == 0) { return 0; }
     }
     return 1;
 }
@@ -601,7 +601,7 @@ fn test_step() {
     }
     assert_eq(bad, 0, "50 steps");
     var ms: f64 = g.max_speed();
-    assert_eq(_pv_is_finite(ms), 1, "the velocity stays finite");
+    assert_eq(f64_is_finite(ms), 1, "the velocity stays finite");
     assert_eq(all_finite(g.density.data, g.density.len), 1, "every density is finite");
     PvFluidGrid_drop(&g);
 
@@ -683,7 +683,7 @@ fn test_maccormack() {
     g.vy.set_f(center, 0.5);
     assert_eq(steps(&g, &c, 20), 0, "20 steps");
     var ms: f64 = g.max_speed();
-    assert_eq(_pv_is_finite(ms), 1, "the velocity stays finite");
+    assert_eq(f64_is_finite(ms), 1, "the velocity stays finite");
     PvFluidGrid_drop(&g);
     return 0;
 }
@@ -714,7 +714,7 @@ fn test_periodic() {
     g.vx.set_f(8 * 16 + 8, 1.0);
     assert_eq(steps(&g, &c, 20), 0, "20 steps");
     var ms: f64 = g.max_speed();
-    assert_eq(_pv_is_finite(ms), 1, "the velocity stays finite");
+    assert_eq(f64_is_finite(ms), 1, "the velocity stays finite");
     PvFluidGrid_drop(&g);
 
     test_group("test_sample_periodic_wrapping");
@@ -722,7 +722,7 @@ fn test_periodic() {
     put(field, 0, 1.0);
     var fx: f64 = -0.5;
     var val: f64 = _pv_fg_sample_periodic(field, 4, 4, fx, 0.0);
-    assert_eq(_pv_is_finite(val), 1, "a sample left of the grid wraps to the right side");
+    assert_eq(f64_is_finite(val), 1, "a sample left of the grid wraps to the right side");
     return 0;
 }
 
@@ -776,7 +776,7 @@ fn test_state() {
     if (is_err_result(t) == 0) {
         assert_eq(step_err(&g2, &c), PV_ERR_NONE, "the skipped scratch buffers are rebuilt on the next step");
         var ms: f64 = g2.max_speed();
-        assert_eq(_pv_is_finite(ms), 1, "the velocity stays finite");
+        assert_eq(f64_is_finite(ms), 1, "the velocity stays finite");
         PvFluidGrid_drop(&g2);
     }
     PvFluidGrid_drop(&g);
@@ -979,7 +979,7 @@ fn test_audit_state() {
     test_group("test_cfl_dt_finite_without_flow");
     assert_eq(fresh(&g, 8, 8, 0.1), 1, "new");
     var dt: f64 = g.cfl_dt(0.0, 2.0);
-    assert_eq(_pv_is_finite(dt), 1, "finite with no flow and no viscosity");
+    assert_eq(f64_is_finite(dt), 1, "finite with no flow and no viscosity");
     PvFluidGrid_drop(&g);
     var mg: PvMacGrid;
     assert_eq(mac_fresh(&mg, 8, 8, 0.1), 1, "MacGrid::new");

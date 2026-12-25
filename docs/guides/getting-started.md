@@ -23,11 +23,11 @@ cyrius distlib && cyrius distlib --check    # dist/pravash.cyr, the bundle consu
   `tests/lib.cyr` mirrors the list for test compiles. `src/main.cyr` is the scaffold's entry point and holds nothing
   of the library.
 - **Generated files** (never edited by hand): `src/constants.cyr`, `src/constants_private.cyr`,
-  `src/str_debug_data.cyr` (recorded from Rust 1.3.0 at 2.0.0, frozen), and `src/crmath_data.cyr`, `src/crlog_data.cyr`
-  (`validate.py --write`, from MPFR).
-- **`tests/`**: `parity.tcyr` replays the golden corpus (`tests/golden/<module>.tsv`, with `.cr.tsv` for the
-  correctly rounded rows and `.d3.tsv` for the f64 neighbour keys); `<module>.tcyr` holds the ported Rust tests under
-  their Rust names, then Cyrius-only groups; `pravash.bcyr` the benchmarks; `pravash.fcyr` the fuzz harness.
+  `src/str_debug_data.cyr` (recorded from Rust 1.3.0 at 2.0.0, frozen).
+- **`tests/`**: `parity.tcyr` replays the golden corpus (`tests/golden/<module>.tsv`, with `.cr.tsv` for the correctly
+  rounded rows, `.d3.tsv` for the f64 neighbour keys and `.d30.tsv` for the two shallow-water repairs);
+  `<module>.tcyr` holds the ported Rust tests under their Rust names, then Cyrius-only groups; `pravash.bcyr` the
+  benchmarks; `pravash.fcyr` the fuzz harness.
 - **`scripts/`**: the corpus checks (`golden/`, below), the upstream ledger, the doc examples and the M0 probes
   (`probes/`).
 - **`docs/`**: the port plan and live state (`development/`), the ADRs, these guides and the ported examples.

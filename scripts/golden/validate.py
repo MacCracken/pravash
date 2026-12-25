@@ -20,15 +20,12 @@ from Rust 1.3.0 by a Rust generator, which is at the tag 2.0.0 (commit 0f2b054) 
 - `f64::cbrt` is not glibc's (rustc links compiler_builtins' own into the binary, port-parity §3),
   so each recorded value is proven correctly rounded instead, with exact rational arithmetic.
 
-The correctly rounded math (ADR 0004) adds three generated outputs, which `--write` writes and a plain
-run checks are current:
-- `src/crmath_data.cyr`, the tables of src/crmath.cyr (scripts/golden/crtables.py), whose π and ln 2
-  and every table's head are checked against MPFR;
-- `src/crlog_data.cyr`, the tables of src/crlog.cyr (scripts/golden/lntables.py, which asserts the
-  properties the ln error analysis relies on);
-- the correctly rounded rows, `tests/golden/<module>.cr.tsv`: each row whose outputs change when every
+Three kinds of derived rows are generated outputs, which `--write` writes and a plain run checks are current:
+- the correctly rounded rows (ADR 0004), `tests/golden/<module>.cr.tsv`: each row whose outputs change when every
   exp, ln, log10, sin, cos, hypot, pow and atan2 result is correctly rounded, with 1.3.0's
-  outputs and each misrounded call in its note.
+  outputs and each misrounded call in its note;
+- the f64-key rows (ADR 0002 #2), `tests/golden/<module>.d3.tsv`;
+- the shallow water rows of ADR 0002 #30 and #31, `tests/golden/shallow.d30.tsv`.
 MPFR (libmpfr.so.6, 4.x) is the one system library this needs besides libm, through ctypes
 (scripts/golden/mpfr_ref.py).
 
@@ -59,8 +56,6 @@ def _load(name):
 
 
 MPFR = _load("mpfr_ref")
-CRTABLES = _load("crtables")
-LNTABLES = _load("lntables")
 
 FAILS = []
 
@@ -990,6 +985,11 @@ def check_json(rows):
 # 1.3.0's src/shallow.rs transcribed, in Rust's order, on a state dict (scripts/golden/src/m_shallow.rs's token
 # layout). cbrt is MPFR's correctly rounded one, which 1.3.0's compiler_builtins cbrt equals (port-parity §3).
 
+# The port's two differences (ADR 0002 #30, #31): False recomputes the corpus as Rust 1.3.0 made it; `d30_rows` sets
+# them to write the rows they move.
+SW_FRONT = False    # #30: a front is steep in its surface and in its depth
+SW_DRAIN = False    # #31: no surface lies below its ground, and the default path's cell gives no more than it holds
+
 SW_FIELDS = ["height", "vx", "vy", "ground", "manning_n"]
 SW_SCALARS = ["nx", "ny", "dx", "gravity", "damping", "dry_threshold", "breaking_threshold",
               "breaking_dissipation", "dispersion_coeff", "use_green_naghdi", "use_riemann"]
@@ -1068,6 +1068,8 @@ def sw_breaking(sw, x, y):
     own = eta[i]
     sx = (sw_e(sw, i + 1, own) - sw_e(sw, i - 1, own)) * inv_2dx
     sy = (sw_e(sw, i + nx, own) - sw_e(sw, i - nx, own)) * inv_2dx
+    if SW_FRONT and not sw_depth_slope(eta, g, nx, i, sw["dry_threshold"], inv_2dx) > sw["breaking_threshold"]:
+        return 0
     return int(r_sqrt((sx * sx) + (sy * sy)) > sw["breaking_threshold"])
 
 
@@ -1214,6 +1216,17 @@ def sw_slope(eta, ground, nx, i, dry, inv_2dx):
     return r_sqrt((sx * sx) + (sy * sy))
 
 
+def sw_depth_slope(eta, ground, nx, i, dry, inv_2dx):
+    """|∇h| at the wet cell i, h = η − z: `sw_slope`'s differences of the depth, a dry neighbour as deep as the cell."""
+    own = eta[i] - ground[i]
+    def h(k):
+        d = eta[k] - ground[k]
+        return d if d >= dry else own
+    sx = (h(i + 1) - h(i - 1)) * inv_2dx
+    sy = (h(i + nx) - h(i - nx)) * inv_2dx
+    return r_sqrt((sx * sx) + (sy * sy))
+
+
 def sw_validate(sw):
     nx, ny = sw["nx"], sw["ny"]
     n = nx * ny
@@ -1244,6 +1257,8 @@ def sw_step(sw, dt, P, scratch):
         if H[i] - G[i] < dry:
             U[i] = 0.0
             V[i] = 0.0
+        if SW_DRAIN and H[i] < G[i]:
+            H[i] = G[i]
     svx, svy, sh = list(U), list(V), list(H)
     scratch["vx"], scratch["vy"], scratch["h"] = svx, svy, sh
     riemann = sw["use_riemann"] != 0
@@ -1285,7 +1300,8 @@ def sw_step(sw, dt, P, scratch):
             bt, bd = sw["breaking_threshold"], sw["breaking_dissipation"]
             if bt > 0.0 and bd > 0.0:
                 sl = sw_slope(sh, G, nx, i, dry, inv_2dx)
-                if sl is not None and sl > bt:
+                if (sl is not None and sl > bt
+                        and (not SW_FRONT or sw_depth_slope(sh, G, nx, i, dry, inv_2dx) > bt)):
                     decay = fdiv(1.0, 1.0 + (bd * dt))
                     U[i] *= decay
                     V[i] *= decay
@@ -1300,7 +1316,9 @@ def sw_step(sw, dt, P, scratch):
         if disp > 0.0:
             sw_dispersion(sw, svx, svy, sh)
         depth = lambda k: r_max(sh[k] - G[k], 0.0)
-        for y in range(1, ny - 1):
+        if SW_DRAIN:
+            sw_drain(sw, dt, sh, depth)
+        for y in range(1, ny - 1) if not SW_DRAIN else ():
             for x in range(1, nx - 1):
                 i = y * nx + x
                 d_i = depth(i)
@@ -1321,6 +1339,32 @@ def sw_step(sw, dt, P, scratch):
     if not all(fin(a) for a in H + U + V):
         return "E:Diverged"
     return None
+
+
+def sw_drain(sw, dt, sh, depth):
+    """The port's continuity (ADR 0002 #31), written from its statement: each face's mean flux, as 1.3.0's; each cell's
+    limit, what it holds over what its outgoing faces ask of it, 1 when it holds enough or the sum overflows; each flux
+    times the limit of the cell it leaves."""
+    nx, ny = sw["nx"], sw["ny"]
+    inv_dx = fdiv(1.0, sw["dx"])
+    H, U, V, G = sw["height"], sw["vx"], sw["vy"], sw["ground"]
+    inside = [y * nx + x for y in range(1, ny - 1) for x in range(1, nx - 1)]
+    east = {i: 0.5 * ((depth(i) * U[i]) + (depth(i + 1) * U[i + 1])) for i in inside if i % nx + 2 != nx}
+    north = {i: 0.5 * ((depth(i) * V[i]) + (depth(i + nx) * V[i + nx])) for i in inside if i // nx + 2 != ny}
+    limit = {}
+    for i in inside:
+        out = 0.0
+        for f in (east.get(i, 0.0), -east.get(i - 1, 0.0), north.get(i, 0.0), -north.get(i - nx, 0.0)):
+            if f > 0.0:
+                out += f
+        asked = (out * inv_dx) * dt
+        limit[i] = fdiv(depth(i), asked) if asked > depth(i) and fin(asked) else 1.0
+    for faces, step in ((east, 1), (north, nx)):
+        for i in faces:
+            faces[i] *= limit[i] if faces[i] > 0.0 else limit[i + step]
+    for i in inside:
+        div = (((east.get(i, 0.0) - east.get(i - 1, 0.0)) + north.get(i, 0.0)) - north.get(i - nx, 0.0)) * inv_dx
+        H[i] = r_max(sh[i] - (div * dt), G[i])
 
 
 def sw_riemann(sw, dt, svx, svy, sh):
@@ -1433,55 +1477,59 @@ def sw_json(doc):
         return ["E:Deserialize"]
 
 
+def sw_want(func, ins):
+    """A shallow row's outputs, recomputed; None for a function the transcription doesn't have."""
+    x = [tok_val(t) for t in ins]
+    short = func.split("::")[-1]
+    if func == "ShallowWater::new":
+        nx, ny = (v % (1 << 64) for v in x[:2])
+        return sw_new(nx, ny, x[2], x[3])
+    if func == "SedimentConfig::default":
+        return [0.047, 0.001, 2650.0, 1000.0, 0.01, 0.02]
+    if func == "ShallowWater::from_json":
+        return sw_json(unpct(ins[0][2:]))
+    sw, k = sw_read(x)
+    n = sw["nx"] * sw["ny"]
+    cells = [(i % sw["nx"], i // sw["nx"]) for i in range(n)]
+    if short == "depth_at":
+        return [("v", n)] + [sw_depth(sw, i) for i in range(n)]
+    if short == "surface_at":
+        return [("v", n)] + [sw["height"][i] for i in range(n)]
+    if short == "is_wet":
+        return [("v", n)] + [int(sw_depth(sw, i) >= sw["dry_threshold"]) for i in range(n)]
+    if short == "is_breaking":
+        return [("v", n)] + [sw_breaking(sw, cx, cy) for cx, cy in cells]
+    if short == "total_volume":
+        return [sw_total_volume(sw)]
+    if short == "interior_volume":
+        return [sw_interior_volume(sw)]
+    if short == "max_wave_height":
+        return [sw_max_wave(sw, x[k])]
+    if short == "cfl_dt":
+        return [sw_cfl(sw, x[k])]
+    if short == "add_disturbance":
+        h = sw_disturb(sw, *x[k:k + 4])
+        return [("v", len(h))] + h
+    if short == "step":
+        return sw_run(x, GLIBC)
+    if func == "update_sediment":
+        nc = x[k][1]
+        conc = x[k + 1:k + 1 + nc]
+        cfg = x[k + 1 + nc:k + 7 + nc]
+        g, c = sw_sediment(sw, conc, cfg, x[k + 7 + nc])
+        return [("v", len(g))] + g + [("v", len(c))] + c
+    return None
+
+
 def check_shallow(rows):
     counts = {}
     for func, cls, ins, outs, where in rows:
         counts[func] = counts.get(func, 0) + 1
-        x = [tok_val(t) for t in ins]
+        want = sw_want(func, ins)
         got = [tok_val(t) for t in outs]
-        short = func.split("::")[-1]
-        if func == "ShallowWater::new":
-            nx, ny = (v % (1 << 64) for v in x[:2])
-            want = sw_new(nx, ny, x[2], x[3])
-        elif func == "SedimentConfig::default":
-            want = [0.047, 0.001, 2650.0, 1000.0, 0.01, 0.02]
-        elif func == "ShallowWater::from_json":
-            want = sw_json(unpct(ins[0][2:]))
-        else:
-            sw, k = sw_read(x)
-            n = sw["nx"] * sw["ny"]
-            cells = [(i % sw["nx"], i // sw["nx"]) for i in range(n)]
-            if short == "depth_at":
-                want = [("v", n)] + [sw_depth(sw, i) for i in range(n)]
-            elif short == "surface_at":
-                want = [("v", n)] + [sw["height"][i] for i in range(n)]
-            elif short == "is_wet":
-                want = [("v", n)] + [int(sw_depth(sw, i) >= sw["dry_threshold"]) for i in range(n)]
-            elif short == "is_breaking":
-                want = [("v", n)] + [sw_breaking(sw, cx, cy) for cx, cy in cells]
-            elif short == "total_volume":
-                want = [sw_total_volume(sw)]
-            elif short == "interior_volume":
-                want = [sw_interior_volume(sw)]
-            elif short == "max_wave_height":
-                want = [sw_max_wave(sw, x[k])]
-            elif short == "cfl_dt":
-                want = [sw_cfl(sw, x[k])]
-            elif short == "add_disturbance":
-                h = sw_disturb(sw, *x[k:k + 4])
-                want = [("v", len(h))] + h
-            elif short == "step":
-                want = sw_run(x, GLIBC)
-            elif func == "update_sediment":
-                nc = x[k][1]
-                conc = x[k + 1:k + 1 + nc]
-                cfg = x[k + 1 + nc:k + 7 + nc]
-                g, c = sw_sediment(sw, conc, cfg, x[k + 7 + nc])
-                want = [("v", len(g))] + g + [("v", len(c))] + c
-            else:
-                fail(f"{where}: no check for {func}")
-                continue
-        if not same_list(got, want):
+        if want is None:
+            fail(f"{where}: no check for {func}")
+        elif not same_list(got, want):
             fail(f"{where}: {func} recorded {got!r}, recomputed {want!r}")
     return counts
 
@@ -5479,11 +5527,10 @@ def check_compute(rows):
 # characters, and a lone surrogate, which it passes through, is refused here as serde_json refuses it), serde_json's
 # string escaping, and Rust's Debug: `debug_struct`'s two shapes and `<str as Debug>`, whose \u{…} set is
 # src/str_debug_data.cyr. `check_str_debug` checks that table against the stdlib's Unicode 17.0.0 categories
-# (lib/unicode/_categories_data.cyr), apart from Rust: every code point Rust's printable.py rule escapes (Zl, Zp, Cc,
+# (scripts/golden/unicode-17-categories.txt), apart from Rust: every code point Rust's printable.py rule escapes (Zl, Zp, Cc,
 # Cf, Cs, Co, Cn, Zs but the space) and every Mn and Me (Grapheme_Extend's bulk) must be in it, and what else it holds
 # must be Mc or Lo (Other_Grapheme_Extend, which the categories can't name).
 
-GC_NAMES = "Lu Ll Lt Lm Lo Mn Mc Me Nd Nl No Pc Pd Ps Pe Pi Pf Po Sm Sc Sk So Zs Zl Zp Cc Cf Cs Co Cn".split()
 STR_DEBUG = []
 
 
@@ -5513,13 +5560,11 @@ def str_debug_escapes(u):
 
 
 def check_str_debug(root):
-    text = (root / "lib" / "unicode" / "_categories_data.cyr").read_text()
-    pieces = dict((int(k), v) for k, v in re.findall(r'var _UNICODE_CAT_PIECE_(\d+) = "([0-9a-f]+)"', text))
-    data = "".join(pieces[k] for k in sorted(pieces))
+    text = (root / "scripts" / "golden" / "unicode-17-categories.txt").read_text()
+    ranges = [line.split() for line in text.splitlines() if not line.startswith("#")]
     want, other, extra = set(), {}, {}
-    for i in range(0, len(data), 14):
-        a, b, c = int(data[i:i + 6], 16), int(data[i + 6:i + 12], 16), GC_NAMES[int(data[i + 12:i + 14], 16)]
-        for u in range(a, b + 1):
+    for a, b, c in ranges:
+        for u in range(int(a, 16), int(b, 16) + 1):
             if c in ("Zl", "Zp", "Cc", "Cf", "Cs", "Co", "Cn", "Mn", "Me") or (c == "Zs" and u != 0x20):
                 want.add(u)
             else:
@@ -6119,9 +6164,60 @@ def d3_text(module, golden_header, rows):
 def check_d3(root, module, path_tsv, rows):
     """tests/golden/<module>.d3.tsv is current (written with --write)."""
     header = path_tsv.read_text().splitlines()[:5]
-    text = d3_text(module, header, rows)
-    path = path_tsv.with_name(f"{module}.d3.tsv")
-    rel = f"tests/golden/{module}.d3.tsv"
+    check_derived(path_tsv, module, "d3", "f64-key", d3_text(module, header, rows))
+
+
+# The rows of shallow.tsv that ADR 0002 #30 and #31 can change.
+D30_FNS = ("ShallowWater::is_breaking", "ShallowWater::step")
+
+
+def d30_rows(rows):
+    """(fn, inputs text, the port's outputs text, note) for every shallow row that #30 or #31 changes; the note names the
+    row or rows of the ADR that do, each switched on alone."""
+    global SW_FRONT, SW_DRAIN
+    out = []
+    try:
+        for fn, cls, ins, outs, where in rows:
+            if fn not in D30_FNS:
+                continue
+            got = [tok_val(t) for t in outs]
+            why = []
+            for num, SW_FRONT, SW_DRAIN in (("#30", True, False), ("#31", False, True)):
+                if not same_list(got, sw_want(fn, ins)):
+                    why.append(num)
+            SW_FRONT = SW_DRAIN = True
+            want = sw_want(fn, ins)
+            if same_list(got, want):
+                continue
+            out.append((fn, " ".join(ins), tokens_text(want), " ".join(why) + "; 1.3.0 " + " ".join(outs)[:200]))
+    finally:
+        SW_FRONT = SW_DRAIN = False
+    return out
+
+
+def check_d30(path_tsv, rows):
+    """tests/golden/shallow.d30.tsv is current (written with --write)."""
+    source = next(l for l in path_tsv.read_text().splitlines()[:5] if l.startswith("# recorded:"))
+    source = source.replace(" Generated at the tag 2.0.0 (commit 0f2b054); frozen, do not edit.", "")
+    rows30 = d30_rows(rows)
+    head = [
+        "# pravash rows of ADR 0002 #30 and #31, format 1: shallow",
+        f"{source} The port's rules since 2.1.0, by validate.py's transcription. Generated by "
+        "scripts/golden/validate.py; do not edit.",
+        "# regenerate: python3 -I scripts/golden/validate.py . --write",
+        "# columns: fn<TAB>inputs<TAB>outputs<TAB>note (fn, inputs: the golden row's, byte for byte; outputs: 1.3.0's "
+        "operations with a front steep in surface and depth (#30), and a cell that gives no more than it holds and "
+        "whose surface is never below its ground (#31); note: which of the two moves the row, then 1.3.0's own outputs)",
+        f"# rows: {len(rows30)}",
+    ]
+    text = "\n".join(head + ["\t".join(f) for f in rows30]) + "\n" if rows30 else None
+    check_derived(path_tsv, "shallow", "d30", "ADR 0002 #30 / #31", text)
+
+
+def check_derived(path_tsv, module, ext, what, text):
+    """tests/golden/<module>.<ext>.tsv holds `text` (None: no such file); written with --write."""
+    path = path_tsv.with_name(f"{module}.{ext}.tsv")
+    rel = f"tests/golden/{module}.{ext}.tsv"
     if WRITE:
         if text is None:
             if path.exists():
@@ -6133,77 +6229,12 @@ def check_d3(root, module, path_tsv, rows):
         return
     if text is None:
         if path.exists():
-            fail(f"{rel}: the f64 keys change no row, but the file exists (regenerate with --write)")
+            fail(f"{rel}: no row changes, but the file exists (regenerate with --write)")
         return
     if not path.exists() or path.read_text() != text:
-        fail(f"{rel}: differs from the f64-key rows (regenerate with --write)")
+        fail(f"{rel}: differs from the {what} rows (regenerate with --write)")
         return
-    print(f"{module}.d3.tsv: current, {text.count(chr(10)) - 5} remapped rows")
-
-
-def _write_or_check(root, rel, text):
-    path = root / rel
-    if WRITE:
-        path.write_text(text)
-        print(f"wrote {rel} ({len(text.splitlines())} lines)")
-        return False
-    if not path.exists() or path.read_text() != text:
-        fail(f"{rel} is not its generator's output (regenerate with --write)")
-        return False
-    return True
-
-
-def _atanh_inv(n, prec):
-    """atanh(1/n) to `prec` fraction bits (Σ 1/((2k + 1)·n^(2k + 1)), each term truncated), as a Fraction."""
-    one = 1 << (prec + 64)
-    x = one // n
-    total = x
-    k = 1
-    while x:
-        x //= n * n
-        total += x // (2 * k + 1)
-        k += 1
-    return Fraction(total >> 64, 1 << prec)
-
-
-def check_tables(root):
-    """src/crmath_data.cyr and src/crlog_data.cyr are their generators' renderings, and crmath's π and ln 2
-    and every table's head are MPFR's."""
-    n = CRTABLES.PREC
-    for name, fn in (("pi", CRTABLES.pi_bits), ("log2", CRTABLES.ln2_bits)):
-        if fn(n) != MPFR.const_bits(name, n):
-            fail(f"crtables: {name} to {n} bits differs from MPFR's")
-    t = CRTABLES.tables()
-    for j, (hi, lo) in enumerate(t["exp2"]):
-        if hi != MPFR.bits(MPFR.cr("exp2", j / 64)):
-            fail(f"crtables: 2^({j}/64) hi is not MPFR's correctly rounded value")
-    for i, (sh, sl, ch, cl) in enumerate(t["sincos"]):
-        if sh != MPFR.bits(MPFR.cr("sin", i / 64)) or ch != MPFR.bits(MPFR.cr("cos", i / 64)):
-            fail(f"crtables: sin or cos of {i}/64 hi is not MPFR's correctly rounded value")
-    for i, (hi, lo) in enumerate(t["atan"]):
-        if hi != MPFR.bits(MPFR.cr("atan", i / 64)):
-            fail(f"crtables: atan({i}/64) hi is not MPFR's correctly rounded value")
-    for name, want in (("PI_HI", MPFR.atan2(0.0, -1.0)), ("PIO2_HI", MPFR.atan2(1.0, 0.0)),
-                       ("PIO4", MPFR.atan2(1.0, 1.0)), ("PI3O4", MPFR.atan2(1.0, -1.0))):
-        if t[name] != MPFR.bits(want):
-            fail(f"crtables: {name} is not MPFR's correctly rounded value")
-    for j, (c, lh, lm, ll) in enumerate(LNTABLES.ln_table()):
-        if j != 256 and LNTABLES.bits(lh) != MPFR.bits(-MPFR.cr("log", c)):
-            fail(f"lntables: −ln c_{j} hi is not MPFR's correctly rounded value")
-    # ln 2 and 1/ln 10 to 2^-150 relative, against integer series (ln 10 = 3·ln 2 + 2·atanh(1/9)): MPFR's
-    # constants, as the ln tables use them, checked by arithmetic MPFR doesn't share.
-    k = LNTABLES.ln_consts()
-    ln2 = Fraction(CRTABLES.ln2_bits(), 1 << CRTABLES.PREC)
-    ln10 = 3 * ln2 + 2 * _atanh_inv(9, CRTABLES.PREC)
-    for name, parts, exact in (("ln 2", ("LN2H", "LN2M", "LN2L"), ln2), ("1/ln 10", ("IVH", "IVM", "IVL"), 1 / ln10)):
-        approx = sum((Fraction(k[p]) for p in parts), Fraction(0))
-        if abs(approx - exact) > exact / (1 << 150):
-            fail(f"lntables: {name} as {' + '.join(parts)} is off by more than 2^-150 relative")
-    ok = _write_or_check(root, "src/crmath_data.cyr", CRTABLES.render())
-    ok = _write_or_check(root, "src/crlog_data.cyr", LNTABLES.render()) and ok
-    if ok:
-        print(f"crmath_data, crlog_data: current; π and ln 2 to {n} bits, and every table's head, equal "
-              f"MPFR {MPFR.VERSION}'s")
+    print(f"{module}.{ext}.tsv: current, {text.count(chr(10)) - 5} remapped rows")
 
 
 # ── debug (M8 part d) ──────────────────────────────────────────────────────────────
@@ -6559,7 +6590,7 @@ def check_debug(rows):
 def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
     golden = root / "tests" / "golden"
-    files = sorted(p for p in golden.glob("*.tsv") if not p.name.endswith((".cr.tsv", ".d3.tsv")))
+    files = sorted(p for p in golden.glob("*.tsv") if not p.name.endswith((".cr.tsv", ".d3.tsv", ".d30.tsv")))
     listed = [l for l in (golden / "modules.txt").read_text().split("\n") if l and not l.startswith("#")]
     if sorted(listed) != sorted(p.stem for p in files):
         fail(f"modules.txt lists {listed}, the files are {[p.stem for p in files]}")
@@ -6617,6 +6648,7 @@ def main():
             summary = ", ".join(f"{k.split('::')[-1]} {v}" for k, v in sorted(counts.items()))
             print(f"shallow: {len(rows)} rows recomputed ({summary})")
             check_corrections(root, "shallow", path, rows)
+            check_d30(path, rows)
         elif path.stem == "grid":
             counts = check_grid(rows)
             summary = ", ".join(f"{k.split('::')[-1]} {v}" for k, v in sorted(counts.items()))
@@ -6640,10 +6672,9 @@ def main():
             check_d3(root, "math", path, rows)
         else:
             print(f"{path.stem}: {len(rows)} rows parsed (no recomputation yet)")
-    for path in sorted(golden.glob("*.cr.tsv")) + sorted(golden.glob("*.d3.tsv")):
+    for path in sorted(p for e in ("cr", "d3", "d30") for p in golden.glob(f"*.{e}.tsv")):
         if not (golden / (path.name.split(".")[0] + ".tsv")).exists():
             fail(f"{path.name}: no golden module of that name")
-    check_tables(root)
     for msg in FAILS[:40]:
         print("FAIL", msg)
     if len(FAILS) > 40:

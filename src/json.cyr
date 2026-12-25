@@ -4,13 +4,12 @@
 # Types: `FluidMaterial`, `FluidParticle`, `FluidConfig`, `ParticleSoa` (src/common.cyr), `FlowRegime` and the unit
 # struct `DragCoefficient` (src/buoyancy.cyr); later milestones add their own (`ShallowWater`, the grid types, M6's
 # `BodyShape`, `RigidBody` and `ConstitutiveModel`, and M7's kernel parameters, each in its own section below). The
-# text is not serde_json's byte for byte (D4): floats are bayan's Grisu2 digits, which round-trip exactly (an f32 as its
-# widened f64's digits); NaN and ±∞ are written `null`, as serde_json writes them, and like serde_json's such a document
-# doesn't read back.
+# text is serde_json's, byte for byte: a float is its shortest digits (lib/float_text.cyr), an f32 its own; NaN and ±∞
+# are written `null`, and such a document doesn't read back, as serde_json's doesn't.
 #
-# Writers: `x.to_json(sb)` appends to a `str_builder` through its non-aborting `_a` calls (the default allocator) and
-# returns 0, or -1 when a grow failed (ADR 0002 #8: nothing aborts). Fields go in Rust's declaration order; a
-# `DVec3` and a `[f64; 3]` are `[x,y,z]` (glam's and serde's array forms).
+# Writers: `x.to_json(sb)` appends to a `str_builder` through its non-aborting `_a` calls, on the Allocator that made
+# the builder, and returns 0, or -1 when a grow failed (ADR 0002 #8: nothing aborts). Fields go in Rust's declaration
+# order; a `DVec3` and a `[f64; 3]` are `[x,y,z]` (glam's and serde's array forms).
 #
 # Readers: `PvX_from_json(buf, len, out)` parses with bayan's value tree (never the derive's scanner, whose open
 # defects malformed input could reach: impetus ADR 0010) and applies serde's derive semantics, as serde_json 1.0.154
@@ -24,32 +23,32 @@
 # - a vector takes an array of exactly 3 numbers; a `Vec<f64>` / `Vec<u8>` any number;
 # - an enum is externally tagged: a unit variant is `"Name"` or `{"Name":null}`, a struct variant (`BodyShape`'s)
 #   the one-key object `{"Name":fields}`, its fields read as a struct's; the unit struct `DragCoefficient` is `null`.
-# Anything else is Err(PV_ERR_DESERIALIZE). A record without storage is then untouched; one with storage (a grid,
-# a field, the shallow-water state) holds none, so dropping it is safe. *out is overwritten, never released: drop a
-# live record before reading into it. Two bayan
-# policies are stricter than serde_json, so a few documents serde_json reads are refused here (impetus port plan §8,
-# S3 and S4, filed at bayan): an integer above i64::MAX (serde_json reads one into an f64), and a duplicated unknown
-# field (serde_json ignores it).
+# - a field that isn't the type's is ignored, whatever it holds and however often it appears; one that is refuses the
+#   document when it appears twice (serde's "duplicate field").
+# Anything else is Err(PV_ERR_DESERIALIZE). A record without storage is then untouched; one with storage (a grid, a
+# field, the shallow-water state) holds none, so dropping it is safe. *out is overwritten, never released: drop a live
+# record before reading into it. Two rules are stricter than serde_json's: a size (Rust's `usize`) is an i64 here, so
+# one above i64::MAX is refused; and nesting past 128 levels, bytes that are not UTF-8 and a lone surrogate refuse the
+# document even inside an ignored field, where serde_json skips them.
 #
-# Not thread-safe: the decode arena is module state, reset by each read.
+# Not thread-safe: the decode memory is module state, reused by each read.
 #
-# Memory (2.0.1): a parsed tree takes about 20× its document's size, on a growable arena that keeps its chunks for
-# the process (`cyrius:docs/development/issues/2026-11-05-arena-grow-keeps-a-chunk-per-larger-allocation.md`, with
-# pravash's numbers), so cap the size of an untrusted document before reading it. A writer grows the caller's
-# builder through the stdlib, which never frees an outgrown buffer
-# (`cyrius:docs/development/issues/2026-11-13-str-builder-grow-never-frees-the-outgrown-buffer.md`): reuse one
-# cleared builder for repeated writes, and it stops growing at the largest text.
+# Memory: a parsed tree takes about 20× its document's size, on freelist chunks of the module's own. The next decode
+# gives back all but the newest of them, which it starts in, so what stays is at most the largest document's last chunk;
+# cap the size of an untrusted document before reading it. A writer's builder gives back the buffer it outgrows.
 #
-# UPSTREAM(L10): cyrius:docs/development/issues/2026-11-11-derive-json-no-vector-array-or-tagged-variant-shapes.md
-#   replace with `#derive(Serialize)` / `#derive(Deserialize)` once the derive has the array form for a vector struct
-#   (and the tagged form for M6's data-carrying enums); parity: tests/golden/json.tsv (class A).
+# UPSTREAM(L10):
+#   cyrius:docs/development/issues/archived/2026-11-11-derive-json-no-vector-array-or-tagged-variant-shapes.md
+#   the derives have the array form for a vector struct and the tagged form for a data-carrying enum since cyrius
+#   6.7.23, but a derived reader still takes documents that serde_json refuses (a missing field, `null` for a number,
+#   text after the value). Replace these codecs once it has a strict form; parity: tests/golden/json.tsv (class A).
 
 # ── writer ──────────────────────────────────────────────────────────────────────────
 
 # Appends the C string s: 0, or -1 when the builder can't grow.
 #must_use
 fn _pv_jw(sb, s): i64 {
-    if (str_builder_add_cstr_a(default_alloc(), sb, s) != 0) { return 0 - 1; }
+    if (str_builder_add_cstr_a(_sb_owner(sb), sb, s) != 0) { return 0 - 1; }
     return 0;
 }
 
@@ -64,19 +63,16 @@ fn _pv_jw_key(sb, name, first): i64 {
     return rc;
 }
 
-# Appends x in bayan's round-trip digits, or `null` when x is NaN or ±∞.
+# Appends x as serde_json writes an f64: the shortest digits that read back to it, or `null` when x is NaN or ±∞.
 #must_use
 fn _pv_jw_f64(sb, x: f64): i64 {
-    var buf[40];
-    var n = bayan_f64_to_json(_pv_bits(x), &buf);
-    store8(&buf + n, 0);
-    return _pv_jw(sb, &buf);
+    return fmt_float_serde_a(_sb_owner(sb), sb, x);
 }
 
 # Appends the integer n.
 #must_use
 fn _pv_jw_int(sb, n): i64 {
-    if (str_builder_add_int_a(default_alloc(), sb, n) != 0) { return 0 - 1; }
+    if (str_builder_add_int_a(_sb_owner(sb), sb, n) != 0) { return 0 - 1; }
     return 0;
 }
 
@@ -126,24 +122,94 @@ fn _pv_jw_col(sb, c: *PvColumn, ints): i64 {
 
 # ── reader ──────────────────────────────────────────────────────────────────────────
 
-var _pv_json_arena = 0;
+# The decode memory: chunks of freelist storage, the newest first, each linked to the one before it by its first word.
+# A tree lives until the next decode, across the caller's own allocation scopes, so its memory can't be `alloc`'s: an
+# `alloc_push` scope's reset, or `alloc_reset()`, would hand it on while the module still pointed at it. The Allocator
+# record (lib/alloc.cyr: alloc, realloc, free, reset, state) is static for the same reason. It is impetus's.
+const _PV_JM_CHUNK = 4096;
+const _PV_JM_CHUNK_MAX = 0x1000000;
+var _pv_jm_chunk = 0;
+var _pv_jm_next = 0;
+var _pv_jm_end = 0;
+var _pv_jm_rec: i64[5];
 
-# The document last parsed and its tree, for the f32 reads' midpoint step (ledger L15).
+# size bytes (above 0) of decode memory, 8-byte aligned and not zeroed, or 0 when there is none. A chunk is twice the
+# one before it, up to _PV_JM_CHUNK_MAX, or what the block needs if that is more, so a decode takes few of them.
+fn _pv_jm_take(state, size): i64 {
+    if (size <= 0 || size > ALLOC_MAX) { return 0; }
+    var n = (size + 7) & (0 - 8);
+    if (_pv_jm_chunk == 0 || n > _pv_jm_end - _pv_jm_next) {
+        var cap = _PV_JM_CHUNK;
+        if (_pv_jm_chunk != 0) { cap = (_pv_jm_end - _pv_jm_chunk) * 2; }
+        if (cap > _PV_JM_CHUNK_MAX) { cap = _PV_JM_CHUNK_MAX; }
+        if (cap < n + 8) { cap = n + 8; }
+        var c = fl_alloc(cap);
+        if (c == 0) { return 0; }
+        store64(c, _pv_jm_chunk);
+        _pv_jm_chunk = c;
+        _pv_jm_next = c + 8;
+        _pv_jm_end = c + cap;
+    }
+    var p = _pv_jm_next;
+    _pv_jm_next = p + n;
+    return p;
+}
+
+# A block of new_size bytes holding old_ptr's first min(old_size, new_size), or 0 when there is no memory.
+fn _pv_jm_regrow(state, old_ptr, old_size, new_size): i64 {
+    var p = _pv_jm_take(state, new_size);
+    if (p == 0) { return 0; }
+    var n = old_size;
+    if (new_size < n) { n = new_size; }
+    if (old_ptr != 0 && n > 0) { memcpy(p, old_ptr, n); }
+    return p;
+}
+
+# One block is never given back: the rewind takes the whole tree.
+fn _pv_jm_release(state, ptr): i64 { return 0; }
+
+# Gives every chunk back but the newest, which the next decode starts in.
+fn _pv_jm_rewind(state): i64 {
+    if (_pv_jm_chunk == 0) { return 0; }
+    var c = load64(_pv_jm_chunk);
+    while (c != 0) {
+        var older = load64(c);
+        fl_free(c);
+        c = older;
+    }
+    store64(_pv_jm_chunk, 0);
+    _pv_jm_next = _pv_jm_chunk + 8;
+    return 0;
+}
+
+# The Allocator over the decode memory.
+#must_use
+fn _pv_jm_allocator(): i64 {
+    var a = &_pv_jm_rec;
+    store64(a, &_pv_jm_take);
+    store64(a + 8, &_pv_jm_regrow);
+    store64(a + 16, &_pv_jm_release);
+    store64(a + 24, &_pv_jm_rewind);
+    store64(a + 32, 0);
+    return a;
+}
+
+# The bytes of bayan's parser state (`bayan_json_parse_state_size()`; tests/json.tcyr checks they agree).
+const _PV_JP_STATE = 48;
+
+# The document last parsed, for the text of its numbers (the f32 reads).
 var _pv_jr_doc = 0;
-var _pv_jr_doc_len = 0;
-var _pv_jr_root = 0;
 
-# The parsed tree of [buf, buf + len), on the decode arena (reset first), or 0 when the text is not one JSON value
-# (or there is no memory).
+# The parsed tree of [buf, buf + len), in the decode memory (rewound first), or 0 when the text is not one JSON value
+# (or there is no memory). A repeated key and a number past the largest double are kept in the tree: `_pv_jr_at` and
+# the number reads refuse them where a field is read, and an unknown field may hold them, as in serde.
 #must_use
 fn _pv_jr_parse(buf, len): i64 {
-    if (_pv_json_arena == 0) { _pv_json_arena = arena_allocator_growable(4096); }
-    if (_pv_json_arena == 0) { return 0; }
-    reset_via(_pv_json_arena);
+    var al = _pv_jm_allocator();
+    reset_via(al);
     _pv_jr_doc = buf;
-    _pv_jr_doc_len = len;
-    _pv_jr_root = bayan_json_v_parse_buf_a(_pv_json_arena, buf, len);
-    return _pv_jr_root;
+    var ps[_PV_JP_STATE];
+    return bayan_json_v_parse_opts_a(al, &ps, buf, len, JSON_OPT_KEEP_DUPLICATES | JSON_OPT_KEEP_OUT_OF_RANGE, 0);
 }
 
 # The form of a struct node with `n` fields: 1 an object, 2 an array of exactly n elements, 0 anything else.
@@ -156,10 +222,17 @@ fn _pv_jr_form(v, n): i64 {
     return 0;
 }
 
-# Field i, named `name`, of a struct node in `form`: its value, or 0 when absent.
+# A node whose tag is no JSON type's, so that no reader takes it.
+var _pv_jr_repeated: i64[2] = { 0xFFFFFFFFFFFFFFFF, 0 };
+
+# Field i, named `name`, of a struct node in `form`: its value, or 0 when absent. A field that appears twice is
+# _pv_jr_repeated, which every reader refuses, as serde does ("duplicate field").
 #must_use
 fn _pv_jr_at(v, form, i, name): i64 {
-    if (form == 1) { return bayan_json_v_obj_get_by_cstr(v, name); }
+    if (form == 1) {
+        if (bayan_json_v_obj_count_by_cstr(v, name) > 1) { return &_pv_jr_repeated; }
+        return bayan_json_v_obj_get_by_cstr(v, name);
+    }
     return bayan_json_v_arr_get(v, i);
 }
 
@@ -167,9 +240,9 @@ fn _pv_jr_at(v, form, i, name): i64 {
 fn _pv_jr_f64(v, out): i64 {
     if (v == 0) { return 0; }
     var tag = bayan_json_v_tag(v);
-    if (tag != JTAG_INT && tag != JTAG_FLOAT) { return 0; }
+    if (tag != JTAG_INT && tag != JTAG_UINT && tag != JTAG_FLOAT) { return 0; }
     var x: f64 = bayan_json_v_float(v);
-    if (_pv_is_finite(x) == 0) { return 0; }
+    if (f64_is_finite(x) == 0) { return 0; }
     store64(out, _pv_bits(x));
     return 1;
 }
@@ -515,7 +588,7 @@ fn drag_coefficient_from_json(buf, len): Result {
 
 # ── ShallowWater (M2) ───────────────────────────────────────────────────────────────
 
-# A JSON integer in 0 … i64::MAX (a usize; bayan refuses larger, S3) into *out: 1, or 0.
+# A JSON integer in 0 … i64::MAX (a usize: bayan tags a larger one JTAG_UINT, which this refuses) into *out: 1, or 0.
 fn _pv_jr_usize(v, out): i64 {
     if (v == 0) { return 0; }
     if (bayan_json_v_tag(v) != JTAG_INT) { return 0; }
@@ -1228,351 +1301,24 @@ fn _pv_jr_u32(v, out): i64 {
     return 1;
 }
 
-# An f32 field as serde_json writes it: the value, which bayan prints as its widened f64's digits (they read back to
-# the same f32), or `null` when it is NaN or ±∞. 0, or -1 when the builder can't grow.
+# Appends x as serde_json writes an f32: its own shortest digits, or `null` when x is NaN or ±∞. 0, or -1 when the
+# builder can't grow.
 #must_use
 fn _pv_jw_f32(sb, x: f32): i64 {
-    var w: f64 = f32_to(x);
-    return _pv_jw_f64(sb, w);
+    return fmt_f32_serde_a(_sb_owner(sb), sb, x);
 }
 
-# ── f32 reads (ledger L15) ──────────────────────────────────────────────────────────
-# serde_json 1.0.154's `float_roundtrip` parse rounds the document's decimal to f32 once (`f64_from_parts` with
-# `single_precision`) and refuses a value that rounds to ±∞ (NumberOutOfRange); a JSON integer reads through
-# `u64 as f32` / `i64 as f32`, one rounding too. bayan's tree holds only the f64 nearest the decimal, and the f32
-# nearest that f64 is the f32 nearest the decimal except when the f64 is exactly the midpoint of two adjacent f32s:
-# every such midpoint is itself an f64, so a decimal and its nearest f64 can't lie on opposite sides of one. There
-# the decimal's own side of the midpoint decides, which the stand-in reads from the document text, finding the
-# number by its document-order position (the tree keeps objects' members and arrays' elements in document order).
-#
-# UPSTREAM(L15): cyrius:docs/development/issues/2026-11-12-no-f32-decimal-parse.md (a correctly rounded f32 parse)
-#   and bayan:docs/development/issues/2026-11-12-json-tree-number-keeps-no-source-text.md (a number node's span);
-#   replace the midpoint step with the stdlib's f32 parse over the node's span once both ship; parity: the
-#   kernel-parameter `from_json` rows of tests/golden/compute.tsv (class A).
-
-# The decimal digits the comparison keeps (Go strconv's capacity: an f64 has at most 767 significant digits), and the
-# bignum size in 32-bit limbs, a word each (5,440 bits: the largest product, m·10^1200·2^971, needs 5,011).
-const _PV_DEC_CAP = 800;
-const _PV_BIG_LIMBS = 170;
-
-# The f32 nearest x, ties to even, as its 32-bit pattern (+∞'s when x rounds past f32::MAX).
-#must_use
-fn _pv_f32_pat(x: f64): i64 {
-    return f32_from(x);
-}
-
-# The value of the nonnegative f32 pattern fb as f64 bits, +∞'s pattern standing for 2^128 (the successor of
-# f32::MAX that the overflow threshold is the midpoint to).
-#must_use
-fn _pv_f32_wide(fb): i64 {
-    if (fb == 2139095040) { return 5183643171103440896; }
-    var w: f64 = f32_to(fb);
-    return _pv_bits(w);
-}
-
-# 1 when the finite, nonnegative a is exactly the midpoint of two adjacent f32 values, else 0.
-#must_use
-fn _pv_f32_is_tie(a: f64): i64 {
-    var fb = _pv_f32_pat(a);
-    var w: f64 = _pv_f32_wide(fb);
-    if (w == a) { return 0; }
-    var gb = fb + 1;
-    if (w > a) { gb = fb - 1; }
-    if (gb > 2139095040) { return 0; }
-    var g: f64 = _pv_f32_wide(gb);
-    var s: f64 = w + g;
-    var m: f64 = s * 0.5;
-    if (m == a) { return 1; }
-    return 0;
-}
-
-# The f32 nearest a value v, given x, the f64 nearest v (finite), and c, the sign of |v| − |x| (0 unless |x| is an
-# f32 midpoint, `_pv_f32_is_tie`): (1, its widened f64 bits), or (0, 0) when v rounds to ±∞.
-fn _pv_f32_round(x: f64, c) {
-    var sign = _pv_bits(x) & (0 - 9223372036854775807 - 1);
-    var a: f64 = _pv_bits(x) & 9223372036854775807;
-    var fb = _pv_f32_pat(a);
-    if (c != 0) {
-        var w: f64 = _pv_f32_wide(fb);
-        if (c > 0 && w < a) { fb = fb + 1; }
-        if (c < 0 && w > a) { fb = fb - 1; }
-    }
-    if (fb >= 2139095040) { return (0, 0); }
-    var r: f64 = f32_to(fb);
-    return (1, _pv_bits(r) | sign);
-}
-
-# a·k + c on the n little-endian 32-bit limbs at a (a word each), 0 ≤ k, c < 2^31: the new limb count, or -1 when it
-# would pass _PV_BIG_LIMBS.
-fn _pv_big_madd(a, n, k, c): i64 {
-    var carry = c;
-    for (var i = 0; i < n; i = i + 1) {
-        var t = load64(a + i * 8) * k + carry;
-        store64(a + i * 8, t & 4294967295);
-        carry = t >> 32;
-    }
-    if (carry == 0) { return n; }
-    if (n >= _PV_BIG_LIMBS) { return 0 - 1; }
-    store64(a + n * 8, carry);
-    return n + 1;
-}
-
-# The n-limb a times base^e (base 10 or 2, e ≥ 0), in place: the new count, or -1.
-fn _pv_big_mul_pow(a, n, base, e): i64 {
-    var step = 1000000000;
-    var sk = 9;
-    if (base == 2) {
-        step = 1073741824;
-        sk = 30;
-    }
-    while (e >= sk) {
-        n = _pv_big_madd(a, n, step, 0);
-        if (n < 0) { return n; }
-        e = e - sk;
-    }
-    var k = 1;
-    for (var i = 0; i < e; i = i + 1) { k = k * base; }
-    return _pv_big_madd(a, n, k, 0);
-}
-
-# The sign of a − b for the bignums of na and nb limbs.
-#must_use
-fn _pv_big_cmp(a, na, b, nb): i64 {
-    while (na > 0 && load64(a + (na - 1) * 8) == 0) { na = na - 1; }
-    while (nb > 0 && load64(b + (nb - 1) * 8) == 0) { nb = nb - 1; }
-    if (na > nb) { return 1; }
-    if (na < nb) { return 0 - 1; }
-    for (var i = na - 1; i >= 0; i = i - 1) {
-        var x = load64(a + i * 8);
-        var y = load64(b + i * 8);
-        if (x > y) { return 1; }
-        if (x < y) { return 0 - 1; }
-    }
-    return 0;
-}
-
-# The sign of |v| − |x|, exactly, for the JSON number text s[0..n) (value v; bayan has checked its grammar) and a
-# finite, nonzero f64 x: -1, 0 or 1. Digits past _PV_DEC_CAP count only as "a nonzero digit follows", which decides
-# every comparison the kept digits leave equal.
-#must_use
-fn _pv_dec_cmp(s, n, x: f64): i64 {
-    var dg[800];
-    var nd = 0;
-    var e = 0;
-    var sticky = 0;
-    var seen = 0;
-    var i = 0;
-    if (n > 0 && load8(s) == 45) { i = 1; }
-    while (i < n && load8(s + i) >= 48 && load8(s + i) <= 57) {
-        var c = load8(s + i) - 48;
-        if (seen == 1 || c != 0) {
-            seen = 1;
-            if (nd < _PV_DEC_CAP) {
-                store8(&dg + nd, c);
-                nd = nd + 1;
-            } else {
-                if (c != 0) { sticky = 1; }
-                e = e + 1;
-            }
-        }
-        i = i + 1;
-    }
-    if (i < n && load8(s + i) == 46) {
-        i = i + 1;
-        while (i < n && load8(s + i) >= 48 && load8(s + i) <= 57) {
-            var cf = load8(s + i) - 48;
-            if (seen == 0 && cf == 0) {
-                e = e - 1;
-            } elif (nd < _PV_DEC_CAP) {
-                seen = 1;
-                store8(&dg + nd, cf);
-                nd = nd + 1;
-                e = e - 1;
-            } elif (cf != 0) {
-                sticky = 1;
-            }
-            i = i + 1;
-        }
-    }
-    if (i < n && (load8(s + i) == 101 || load8(s + i) == 69)) {
-        i = i + 1;
-        var xneg = 0;
-        if (i < n && load8(s + i) == 45) { xneg = 1; }
-        if (i < n && (load8(s + i) == 45 || load8(s + i) == 43)) { i = i + 1; }
-        var xe = 0;
-        while (i < n && load8(s + i) >= 48 && load8(s + i) <= 57) {
-            if (xe < 100000) { xe = xe * 10 + (load8(s + i) - 48); }
-            i = i + 1;
-        }
-        if (xneg == 1) { xe = 0 - xe; }
-        e = e + xe;
-    }
-    while (nd > 0 && load8(&dg + nd - 1) == 0) {
-        nd = nd - 1;
-        e = e + 1;
-    }
-    if (nd == 0) { return 0 - 1; }
-    # |x| lies in [2^-1074, 2^1024), so a decimal past these orders is decided by its order alone (and the bignums
-    # stay inside _PV_BIG_LIMBS).
-    if (e + nd > 400) { return 1; }
-    if (e + nd < (0 - 400)) { return 0 - 1; }
-    # |x| = m·2^q.
-    var bx = _pv_bits(x) & 9223372036854775807;
-    var ef = bx >> 52;
-    var m = bx & 4503599627370495;
-    var q = 0 - 1074;
-    if (ef != 0) {
-        m = m | 4503599627370496;
-        q = ef - 1075;
-    }
-    while ((m & 1) == 0) {
-        m = m >> 1;
-        q = q + 1;
-    }
-    var big_a[1360];
-    var big_b[1360];
-    var na = 0;
-    var j = 0;
-    while (j < nd) {
-        var take = nd - j;
-        if (take > 9) { take = 9; }
-        var cv = 0;
-        var k = 1;
-        for (var t = 0; t < take; t = t + 1) {
-            cv = cv * 10 + load8(&dg + j + t);
-            k = k * 10;
-        }
-        na = _pv_big_madd(&big_a, na, k, cv);
-        j = j + take;
-    }
-    store64(&big_b, m & 4294967295);
-    store64(&big_b + 8, m >> 32);
-    var nb = 2;
-    if (e > 0) { na = _pv_big_mul_pow(&big_a, na, 10, e); }
-    if (e < 0) { nb = _pv_big_mul_pow(&big_b, nb, 10, 0 - e); }
-    if (q > 0) { nb = _pv_big_mul_pow(&big_b, nb, 2, q); }
-    if (q < 0 && na >= 0) { na = _pv_big_mul_pow(&big_a, na, 2, 0 - q); }
-    # Unreachable inside the order bounds above; a tie is then kept as the f64's.
-    if (na < 0 || nb < 0) { return 0; }
-    var r = _pv_big_cmp(&big_a, na, &big_b, nb);
-    if (r == 0 && sticky == 1) { return 1; }
-    return r;
-}
-
-# The pre-order position of `node` among the number nodes of the tree v, counted on from *st: 1 when found (the
-# position then in *st), else 0 with *st advanced past v's numbers. Recursion is bounded by bayan's nesting cap (128).
-fn _pv_jr_num_pos(v, node, st): i64 {
-    if (v == node) { return 1; }
-    var tag = bayan_json_v_tag(v);
-    if (tag == JTAG_INT || tag == JTAG_FLOAT) {
-        store64(st, load64(st) + 1);
-        return 0;
-    }
-    if (tag == JTAG_ARR) {
-        var na = bayan_json_v_arr_len(v);
-        for (var i = 0; i < na; i = i + 1) {
-            if (_pv_jr_num_pos(bayan_json_v_arr_get(v, i), node, st) == 1) { return 1; }
-        }
-    }
-    if (tag == JTAG_OBJ) {
-        var no = bayan_json_v_obj_len(v);
-        for (var k = 0; k < no; k = k + 1) {
-            if (_pv_jr_num_pos(bayan_json_v_obj_val(v, k), node, st) == 1) { return 1; }
-        }
-    }
-    return 0;
-}
-
-# 1 when b can continue a JSON number (a digit, `.`, `e`, `E`, `+` or `-`).
-#must_use
-fn _pv_jr_num_byte(b): i64 {
-    if (b >= 48 && b <= 57) { return 1; }
-    if (b == 46 || b == 101 || b == 69 || b == 43 || b == 45) { return 1; }
-    return 0;
-}
-
-# The text of the number node v of the document last parsed: (pointer, length), or (0, 0) when v is not a number
-# node of its tree.
-# The k-th number of the tree in pre-order is the k-th number token of the text: the scan skips strings (with their
-# escapes), so only numbers start with `-` or a digit.
-fn _pv_jr_num_text(v) {
-    var tag = bayan_json_v_tag(v);
-    if (v == 0 || (tag != JTAG_INT && tag != JTAG_FLOAT)) { return (0, 0); }
-    var st[8];
-    store64(&st, 0);
-    if (_pv_jr_root == 0 || _pv_jr_num_pos(_pv_jr_root, v, &st) == 0) { return (0, 0); }
-    var want = load64(&st);
-    var s = _pv_jr_doc;
-    var n = _pv_jr_doc_len;
-    var k = 0;
-    var i = 0;
-    while (i < n) {
-        var c = load8(s + i);
-        if (c == 34) {
-            i = i + 1;
-            var open = 1;
-            while (i < n && open == 1) {
-                var d = load8(s + i);
-                if (d == 92) {
-                    i = i + 2;
-                } else {
-                    if (d == 34) { open = 0; }
-                    i = i + 1;
-                }
-            }
-        } elif (c == 45 || (c >= 48 && c <= 57)) {
-            var start = i;
-            i = i + 1;
-            while (i < n && _pv_jr_num_byte(load8(s + i)) == 1) { i = i + 1; }
-            if (k == want) { return (s + start, i - start); }
-            k = k + 1;
-        } else {
-            i = i + 1;
-        }
-    }
-    return (0, 0);
-}
-
-# An integer as `i64 as f32` rounds it, once: its widened f64 bits (never ±∞: |n| ≤ 2^63).
-#must_use
-fn _pv_f32_of_int(n): i64 {
-    var x: f64 = f64_from(n);
-    var a: f64 = _pv_bits(x) & 9223372036854775807;
-    var c = 0;
-    if (_pv_f32_is_tie(a) == 1) {
-        # A midpoint is below 2^63 (itself an f32), so it converts back exactly, and n is not i64::MIN.
-        var mx = f64_to(a);
-        var an = n;
-        if (n < 0) { an = 0 - n; }
-        if (an > mx) { c = 1; }
-        if (an < mx) { c = 0 - 1; }
-    }
-    var t, b = _pv_f32_round(x, c);
-    return b;
-}
-
-# A JSON number into *out as serde_json reads an f32 (above), as the f32's widened f64 bits: 1, or 0 for anything
-# else, and for a value that rounds to ±∞.
+# A JSON number into *out as serde_json 1.0.154's `float_roundtrip` reads an f32, as its widened f64 bits: 1, or 0 for
+# anything else, and for a value that rounds to ±∞ (NumberOutOfRange). The decimal in the document is rounded to f32
+# once, an integer included: the f32 of bayan's f64 would round twice. (serde_json itself rounds twice for an integer
+# in (-2^64, -2^63), which it takes through an f64: -9223372586610589697 is one f32 apart.)
 fn _pv_jr_f32(v, out): i64 {
-    if (v == 0) { return 0; }
-    var tag = bayan_json_v_tag(v);
-    if (tag == JTAG_INT) {
-        store64(out, _pv_f32_of_int(bayan_json_v_int(v)));
-        return 1;
-    }
-    if (tag != JTAG_FLOAT) { return 0; }
-    var x: f64 = bayan_json_v_float(v);
-    if (_pv_is_finite(x) == 0) { return 0; }
-    var a: f64 = _pv_bits(x) & 9223372036854775807;
-    var c = 0;
-    if (_pv_f32_is_tie(a) == 1) {
-        var p, pn = _pv_jr_num_text(v);
-        if (p == 0) { return 0; }
-        c = _pv_dec_cmp(p, pn, x);
-    }
-    var t, b = _pv_f32_round(x, c);
-    if (t == 0) { return 0; }
-    store64(out, b);
+    var pos = bayan_json_v_num_pos(v);
+    if (pos < 0) { return 0; }
+    var w = f32_parse_n(_pv_jr_doc + pos, bayan_json_v_num_len(v));
+    if ((w & 0x7F800000) == 0x7F800000) { return 0; }
+    var x: f64 = f32_to(w);
+    store64(out, _pv_bits(x));
     return 1;
 }
 
@@ -1645,8 +1391,8 @@ fn PvSphKernelParams_from_json(buf, len, out: *PvSphKernelParams): Result {
     return Ok(0);
 }
 
-# The grid and shallow-water parameter records share a shape: two u32 sizes, then five f32 values. Appends one as
-# serde_json writes it, with the five field names given: 0, or -1.
+# The grid and shallow-water parameter records share a shape: two u32 sizes, then five f32 values (widened, at vals).
+# Appends one as serde_json writes it, with the five field names given: 0, or -1.
 #must_use
 fn _pv_jw_kernel_grid(sb, nx, ny, vals, n0, n1, n2, n3, n4): i64 {
     var rc = _pv_jw(sb, "{");
@@ -1663,7 +1409,8 @@ fn _pv_jw_kernel_grid(sb, nx, ny, vals, n0, n1, n2, n3, n4): i64 {
     for (var k = 0; k < 5; k = k + 1) {
         rc = rc | _pv_jw_key(sb, load64(&names + k * 8), 0);
         var x: f64 = load64(vals + k * 8);
-        rc = rc | _pv_jw_f64(sb, x);
+        var y: f32 = f32_from(x);
+        rc = rc | _pv_jw_f32(sb, y);
     }
     rc = rc | _pv_jw(sb, "}");
     return rc;
@@ -1770,10 +1517,9 @@ fn PvShallowKernelParams_from_json(buf, len, out: *PvShallowKernelParams): Resul
 # ── DaimonConfig, HooshConfig (M7 part b) ────────────────────────────────────────────
 # serde's derive for the two configs (src/ai.cyr): `{"endpoint":"…","api_key":"…"|null}` and `{"endpoint":"…"}`. A
 # missing or null `api_key` reads as None in the object form, as serde reads an Option; the sequence form needs every
-# element. Strings are UTF-8 with serde_json's escapes, which bayan decodes as serde_json does (a lone surrogate
-# either way is refused by both). Two serde_json refusals bayan passes through are checked on the text first (bayan
-# issue 2026-11-11-json-strings-accept-raw-control-bytes-and-invalid-utf8): a raw byte below 0x20 inside a string, and
-# bytes that are not UTF-8 (serde_json's `from_slice`; its `from_str` takes a `&str`, valid by type).
+# element. Strings are UTF-8 with serde_json's escapes, which bayan decodes as serde_json does; like serde_json it
+# refuses a lone surrogate either way, a raw byte below 0x20 inside a string, and bytes that are not UTF-8
+# (serde_json's `from_slice`; its `from_str` takes a `&str`, valid by type).
 
 # Appends the n bytes at p: 0, or -1 when the builder can't grow.
 #must_use
@@ -1782,7 +1528,7 @@ fn _pv_jw_n(sb, p, n): i64 {
     var t[16];
     store64(&t, p);
     store64(&t + 8, n);
-    if (str_builder_add_a(default_alloc(), sb, &t) != 0) { return 0 - 1; }
+    if (str_builder_add_a(_sb_owner(sb), sb, &t) != 0) { return 0 - 1; }
     return 0;
 }
 
@@ -1829,31 +1575,6 @@ fn _pv_jw_str(sb, p, n): i64 {
     return rc | _pv_jw(sb, "\"");
 }
 
-# 1 when the n bytes at p are UTF-8 (strict: no overlong form, surrogate or code point past U+10FFFF) and no string
-# in them holds a raw byte below 0x20; else 0.
-#must_use
-fn _pv_jr_text_ok(p, n): i64 {
-    var i = 0;
-    var instr = 0;
-    while (i < n) {
-        var c = load8(p + i);
-        if (c >= 128) {
-            var cp, len = _pv_utf8_next(p + i, n - i);
-            if (cp < 0) { return 0; }
-            i = i + len;
-        } elif (instr == 1 && c < 32) {
-            return 0;
-        } elif (instr == 1 && c == 92) {
-            # An escape: its byte is the parser's to check (`\"` keeps the string open).
-            i = i + 2;
-        } else {
-            if (c == 34) { instr = 1 - instr; }
-            i = i + 1;
-        }
-    }
-    return 1;
-}
-
 # A JSON string node's bytes into *w (pointer) and *(w + 8) (length): 1, or 0 for anything else.
 fn _pv_jr_str(v, w): i64 {
     if (v == 0 || bayan_json_v_tag(v) != JTAG_STR) { return 0; }
@@ -1886,7 +1607,6 @@ impl PvDaimonConfig {
 # Err(PV_ERR_OUT_OF_MEMORY) when a copy can't be allocated, with *out untouched.
 #must_use
 fn PvDaimonConfig_from_json(buf, len, out: *PvDaimonConfig): Result {
-    if (_pv_jr_text_ok(buf, len) == 0) { return Err(PV_ERR_DESERIALIZE); }
     var v = _pv_jr_parse(buf, len);
     var f = _pv_jr_form(v, 2);
     if (f == 0) { return Err(PV_ERR_DESERIALIZE); }
@@ -1932,7 +1652,6 @@ impl PvHooshConfig {
 # Reads a `HooshConfig` document into *out, as PvDaimonConfig_from_json does.
 #must_use
 fn PvHooshConfig_from_json(buf, len, out: *PvHooshConfig): Result {
-    if (_pv_jr_text_ok(buf, len) == 0) { return Err(PV_ERR_DESERIALIZE); }
     var v = _pv_jr_parse(buf, len);
     var f = _pv_jr_form(v, 1);
     if (f == 0) { return Err(PV_ERR_DESERIALIZE); }

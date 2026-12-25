@@ -4,7 +4,7 @@
     python3 -I -B scripts/golden/cr_sweep.py . [--seed N] [--count N]
 
 The corpus pins exp, ln, log10, sin, cos, hypot, pow and atan2 (`src/mathx.cyr`'s `_pv_*` wrappers over
-`src/crmath.cyr` and `src/crlog.cyr`, ADR 0004) on its own grids. This draws about 26 × count more inputs per run:
+ganita's `_cr` functions, ADR 0004) on its own grids. This draws about 26 × count more inputs per run:
 - uniform bit patterns, which hold the subnormals, both zeros, the infinities and NaN;
 - each function's hard regions: exp across its whole range; ln and log10 across every exponent and at 1 ± 2^-k;
   log10 at exact powers of ten; sin and cos to 1e308 and at the doubles nearest k·π/2; hypot at wide exponent
@@ -14,7 +14,7 @@ The corpus pins exp, ln, log10, sin, cos, hypot, pow and atan2 (`src/mathx.cyr`'
 It writes them to build/cr_sweep/in.bin, builds and runs build/cr_sweep/sweep.tcyr (it includes tests/lib.cyr, so it
 runs from the repo root), and compares every result with MPFR's correctly rounded value (scripts/golden/mpfr_ref.py),
 bit for bit (any NaN matches any NaN). Exit status 1 on any difference. It needs libmpfr.so.6, like validate.py, so
-it runs locally. 2.0.1's run: 209,062 inputs, 0 differences.
+it runs locally. 2.0.1's run and 2.1.0's: 209,062 inputs, 0 differences.
 """
 import importlib.util
 import math

@@ -283,7 +283,7 @@ impl PvSphSolver {
             ax = ax + ast.x;
             ay = ay + ast.y;
             az = az + ast.z;
-            if (_pv_is_finite(ax) == 0 || _pv_is_finite(ay) == 0 || _pv_is_finite(az) == 0) {
+            if (f64_is_finite(ax) == 0 || f64_is_finite(ay) == 0 || f64_is_finite(az) == 0) {
                 _pv_span_end(trace); return Err(PV_ERR_DIVERGED);
             }
             store64(npa + q * 24, _pv_bits(ax));
@@ -355,7 +355,7 @@ impl PvSphSolver {
             var mx: f64 = load64(pos + m * 24);
             var my: f64 = load64(pos + m * 24 + 8);
             var mz: f64 = load64(pos + m * 24 + 16);
-            if (_pv_is_finite(mx) == 0 || _pv_is_finite(my) == 0 || _pv_is_finite(mz) == 0) {
+            if (f64_is_finite(mx) == 0 || f64_is_finite(my) == 0 || f64_is_finite(mz) == 0) {
                 _pv_span_end(trace); return Err(PV_ERR_DIVERGED);
             }
             var pm: *PvFluidParticle = ps + m;

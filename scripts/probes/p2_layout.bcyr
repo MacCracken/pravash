@@ -212,7 +212,8 @@ fn pass_simd() {
     return 0;
 }
 
-# FNV-1a over the densities of form (a) (the records) or of the column.
+# FNV-1a over the densities of form (a) (the records) or of the column, a word at a time, the high half folded into the
+# low after each product: without the fold two changes of a sign bit would cancel.
 fn digest_aos(): i64 {
     var base: *PvParticle = as_particles(g_aos);
     var h = 0xcbf29ce484222325;
@@ -221,13 +222,17 @@ fn digest_aos(): i64 {
         var mb[8];
         store64(&mb, p.density);
         h = (h ^ load64(&mb)) * 0x100000001b3;
+        h = h ^ (h >> 32);
     }
     return h;
 }
 
 fn digest_col(): i64 {
     var h = 0xcbf29ce484222325;
-    for (var i = 0; i < N; i = i + 1) { h = (h ^ load64(g_rho + i * 8)) * 0x100000001b3; }
+    for (var i = 0; i < N; i = i + 1) {
+        h = (h ^ load64(g_rho + i * 8)) * 0x100000001b3;
+        h = h ^ (h >> 32);
+    }
     return h;
 }
 

@@ -385,7 +385,7 @@ impl PvSphSolver {
             var gx: f64 = load64(acc + c * 24);
             var gy: f64 = load64(acc + c * 24 + 8);
             var gz: f64 = load64(acc + c * 24 + 16);
-            if (_pv_is_finite(gx) == 0 || _pv_is_finite(gy) == 0 || _pv_is_finite(gz) == 0) {
+            if (f64_is_finite(gx) == 0 || f64_is_finite(gy) == 0 || f64_is_finite(gz) == 0) {
                 _pv_span_end(tf);
                 _pv_span_end(trace); return Err(PV_ERR_DIVERGED);
             }
@@ -513,8 +513,8 @@ fn _pv_sph_walls(ps: *PvFluidParticle, n, config: *PvFluidConfig) {
 fn PvSphSolver_adaptive_dt(ps: *PvFluidParticle, n, smoothing_radius: f64, viscosity: f64, cfl_factor: f64,
   dt_min: f64, dt_max: f64): f64 {
     var h: f64 = smoothing_radius;
-    if (_pv_is_positive(h) == 0 || _pv_is_positive(cfl_factor) == 0 || _pv_is_finite(dt_min) == 0
-      || _pv_is_finite(dt_max) == 0) {
+    if (_pv_is_positive(h) == 0 || _pv_is_positive(cfl_factor) == 0 || f64_is_finite(dt_min) == 0
+      || f64_is_finite(dt_max) == 0) {
         var both: f64 = _pv_max(dt_max, dt_min);
         return both;
     }

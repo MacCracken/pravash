@@ -68,9 +68,13 @@ fn PvShallowWater_drop(sw: *PvShallowWater) {
 # A flat surface at `water_height` over flat ground (z = 0), at rest, into *out: Ok(0), or the first failure in
 # Rust's order: PV_ERR_INVALID_GRID_RESOLUTION for nx or ny below 3 (or nx·ny overflowing), PV_ERR_INVALID_PARAMETER
 # for a cell size not finite and > 0 or a height not finite; PV_ERR_OUT_OF_MEMORY when the fields can't be allocated
-# (Rust aborts). On an error *out holds no storage. The defaults: g 9.81, damping 0.999, Manning n 0, dry threshold
-# 1e-4, breaking threshold 0.5 and dissipation 5, no dispersion, the default (non-Riemann) scheme. Mirrors
-# `ShallowWater::new`.
+# (Rust aborts). On an error *out holds no storage. The defaults are Rust 1.3.0's: g 9.81 (not PV_STANDARD_GRAVITY),
+# damping 0.999, Manning n 0, dry threshold 1e-4, breaking threshold 0.5 and dissipation 5, no dispersion, the default
+# (non-Riemann) scheme. Mirrors `ShallowWater::new`.
+#
+# The damping is per millisecond: 0.999 takes the speed down to 1/e in a second, so on a slope S the water gets no
+# faster than about g·S·(1 s), whatever its depth and Manning's n. It suits a splash in a tank. For water that runs
+# (runoff, floods, long waves), set `damping` to 1 and give `manning_n` its values.
 #must_use
 fn PvShallowWater_new(nx, ny, dx: f64, water_height: f64, out: *PvShallowWater): Result {
     for (var k = 0; k < _PV_SW_COLUMNS; k = k + 1) {
@@ -80,8 +84,8 @@ fn PvShallowWater_new(nx, ny, dx: f64, water_height: f64, out: *PvShallowWater):
         z.cap = 0;
     }
     if (nx < 3 || ny < 3) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
-    if (_pv_is_finite(dx) == 0 || dx <= 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
-    if (_pv_is_finite(water_height) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (f64_is_finite(dx) == 0 || dx <= 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (f64_is_finite(water_height) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
     if (nx > 0x7FFFFFFFFFFFFFFF / ny) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
     var size = nx * ny;
     var zero: f64 = 0.0;
@@ -178,9 +182,10 @@ impl PvShallowWater {
         return 0;
     }
 
-    # 1 when the wet interior cell (x, y) is at a breaking front: its free-surface slope |∇η| exceeds the breaking
-    # threshold (dry neighbours contribute the cell's own η). 0 on the boundary ring, for a dry cell, or with the
-    # threshold ≤ 0. Mirrors `is_breaking`.
+    # 1 when the wet interior cell (x, y) is at a breaking front: the slope of its surface |∇η| and that of its depth
+    # |∇h| both exceed the breaking threshold (a dry neighbour counts as the cell itself). 0 on the boundary ring, for a
+    # dry cell, or with the threshold ≤ 0. `is_breaking`, but Rust compares the surface alone, so there water that runs
+    # evenly down a bed steeper than the threshold breaks everywhere (ADR 0002 #30).
     #must_use
     fn is_breaking(self, x, y): i64 {
         if (x <= 0 || x + 1 >= self.nx || y <= 0 || y + 1 >= self.ny) { return 0; }
@@ -189,22 +194,20 @@ impl PvShallowWater {
         if (thr <= 0.0 || i + self.nx >= self.height.len) { return 0; }
         if (i + self.nx >= self.ground.len) { return 0; }   # Rust panics
         var inv_2dx: f64 = 0.5 / self.dx;
-        var slope: f64 = 0.0;
-        if (_pv_sw_slope(self.height.data, self.ground.data, self.nx, i, self.dry_threshold, inv_2dx, &slope) == 0) {
-            return 0;
-        }
-        if (slope > thr) { return 1; }
-        return 0;
+        return _pv_sw_breaks(self.height.data, self.ground.data, self.nx, i, self.dry_threshold, inv_2dx, thr);
     }
 }
 
-# The free-surface slope |∇η| at interior cell i into *out: √(∂x² + ∂y²) of the central differences, a dry
-# neighbour (depth below `dry_thr`) taking the cell's own η. 1, or 0 (nothing written) when the cell itself is dry.
-# `eta` and `ground` are the fields' raw storage. Mirrors the private `surface_slope`.
-fn _pv_sw_slope(eta, ground, nx, i, dry_thr: f64, inv_2dx: f64, out): i64 {
+# 1 when the interior cell i is wet and at a front steeper than `thr`: |∇η| and |∇h| (h = η − z) both exceed it, each
+# √(∂x² + ∂y²) of the central differences, with the cell's own η or h for a dry neighbour's (depth below `dry_thr`). An
+# even sheet on a slope has only the first, a level pond over an uneven bed only the second. `eta` and `ground` are the
+# fields' raw storage. The private `surface_slope` and its comparison, with the depth's added (ADR 0002 #30).
+#must_use
+fn _pv_sw_breaks(eta, ground, nx, i, dry_thr: f64, inv_2dx: f64, thr: f64): i64 {
     var ei: f64 = load64(eta + i * 8);
     var gi: f64 = load64(ground + i * 8);
-    if (ei - gi < dry_thr) { return 0; }
+    var hi: f64 = ei - gi;
+    if (hi < dry_thr) { return 0; }
     var er: f64 = _pv_sw_e(eta, ground, i + 1, ei, dry_thr);
     var el: f64 = _pv_sw_e(eta, ground, i - 1, ei, dry_thr);
     var et: f64 = _pv_sw_e(eta, ground, i + nx, ei, dry_thr);
@@ -212,8 +215,17 @@ fn _pv_sw_slope(eta, ground, nx, i, dry_thr: f64, inv_2dx: f64, out): i64 {
     var sx: f64 = (er - el) * inv_2dx;
     var sy: f64 = (et - eb) * inv_2dx;
     var s: f64 = f64_sqrt((sx * sx) + (sy * sy));
-    store64(out, _pv_bits(s));
-    return 1;
+    if (s > thr) {
+        var hr: f64 = _pv_sw_h(eta, ground, i + 1, hi, dry_thr);
+        var hl: f64 = _pv_sw_h(eta, ground, i - 1, hi, dry_thr);
+        var ht: f64 = _pv_sw_h(eta, ground, i + nx, hi, dry_thr);
+        var hb: f64 = _pv_sw_h(eta, ground, i - nx, hi, dry_thr);
+        var tx: f64 = (hr - hl) * inv_2dx;
+        var ty: f64 = (ht - hb) * inv_2dx;
+        var t: f64 = f64_sqrt((tx * tx) + (ty * ty));
+        if (t > thr) { return 1; }
+    }
+    return 0;
 }
 
 # η at k when cell k is wet, else `own` (the slope's dry-neighbour rule).
@@ -222,6 +234,16 @@ fn _pv_sw_e(eta, ground, k, own: f64, dry_thr: f64): f64 {
     var ek: f64 = load64(eta + k * 8);
     var gk: f64 = load64(ground + k * 8);
     if (ek - gk >= dry_thr) { return ek; }
+    return own;
+}
+
+# The depth η − z at k when cell k is wet, else `own`.
+#must_use
+fn _pv_sw_h(eta, ground, k, own: f64, dry_thr: f64): f64 {
+    var ek: f64 = load64(eta + k * 8);
+    var gk: f64 = load64(ground + k * 8);
+    var hk: f64 = ek - gk;
+    if (hk >= dry_thr) { return hk; }
     return own;
 }
 
@@ -260,7 +282,8 @@ impl PvShallowWater {
     }
 
     # Σ max(η − z, 0)·dx² over every cell the two fields share, the boundary ring included (its cells are ghost
-    # copies; `interior_volume` is the conserved quantity). Rust's `Sum`, from −0. Mirrors `total_volume`.
+    # copies, so it changes as water reaches the edge; `interior_volume` is what a step conserves). Rust's `Sum`, from
+    # −0. Mirrors `total_volume`.
     #must_use
     fn total_volume(self): f64 {
         var cell_area: f64 = self.dx * self.dx;
@@ -281,7 +304,8 @@ impl PvShallowWater {
         return s;
     }
 
-    # (Σ max(η − z, 0) over the interior cells)·dx², the volume the closed walls conserve; 0 for a grid under 3 × 3
+    # (Σ max(η − z, 0) over the interior cells)·dx², the volume that `step` conserves to rounding: on the default path
+    # with any dt (since 2.1.0, ADR 0002 #31), with `use_riemann` up to dt = `cfl_dt(0.25)`. 0 for a grid under 3 × 3
     # or short fields. Mirrors `interior_volume`.
     #must_use
     fn interior_volume(self): f64 {
@@ -391,7 +415,7 @@ fn update_sediment(sw: *PvShallowWater, concentration, conc_len, config: *PvSedi
     if (nx < 3 || ny < 3) { _pv_span_end(trace); return 0; }
     if (nx > 0x7FFFFFFFFFFFFFFF / ny) { _pv_span_end(trace); return 0; }
     var n = nx * ny;
-    if (_pv_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return 0; }
+    if (f64_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return 0; }
     if (conc_len < n || sw.height.len < n || sw.ground.len < n || sw.vx.len < n || sw.vy.len < n) {
         _pv_span_end(trace);
         return 0;
@@ -540,25 +564,37 @@ impl PvShallowWater {
         }
         if (self.manning_n.len != n) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
         var dx: f64 = self.dx;
-        if (_pv_is_finite(dx) == 0 || dx <= 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
+        if (f64_is_finite(dx) == 0 || dx <= 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
         var g: f64 = self.gravity;
-        if (_pv_is_finite(g) == 0 || g <= 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
+        if (f64_is_finite(g) == 0 || g <= 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
         var dc: f64 = self.dispersion_coeff;
-        if (_pv_is_finite(dc) == 0 || dc < 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
+        if (f64_is_finite(dc) == 0 || dc < 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
         return Ok(n);
     }
 
     # One step of the non-linear shallow water equations (continuity in flux form; momentum with convection and the
     # well-balanced pressure gradient −g∇η), then Manning friction, breaking dissipation and the timestep-proportional
-    # damping damping^(dt/0.001). The default path is forward-backward (momentum, then continuity with the new
-    # velocity); `use_riemann` is a finite-volume HLL update instead; `dispersion_coeff > 0` adds Peregrine's implicit
-    # dispersion. The edges are closed reflective walls. Ok(0), or Err: PV_ERR_INVALID_TIMESTEP for dt not finite and
-    # > 0, `_validate_state`'s, PV_ERR_OUT_OF_MEMORY when the scratch buffers can't grow (Rust aborts), and
-    # PV_ERR_DIVERGED when a height or velocity comes out non-finite (the state then holds the step). Mirrors `step`.
+    # damping damping^(dt/0.001), whose default is strong (`PvShallowWater_new`). The default path is forward-backward
+    # (momentum, then continuity with the new velocity); `use_riemann` is a finite-volume HLL update instead;
+    # `dispersion_coeff > 0` adds Peregrine's implicit dispersion. The edges are closed reflective walls. The default
+    # path keeps the volume between them whatever dt is. The finite-volume one keeps it up to dt = `cfl_dt(0.25)`: a
+    # longer step can take more from a cell than it holds, and the clamp at depth 0 then makes water.
+    #
+    # A cell whose surface lies below its ground, as when the ground is raised after `new`, is dry, and the step takes
+    # its surface to be at the ground.
+    #
+    # Both paths hold a lake at rest over any bed, by a hydrostatic reconstruction that thin water pays for: where the
+    # bed falls from one cell to the next by a good part of the depth h or more, a sheet on it runs too slowly. On a
+    # slope S take cells much smaller than h/S. At dx = h/S the sheet runs at 0.71 of Manning's speed, at 5·h/S at
+    # 0.32.
+    #
+    # Ok(0), or Err: PV_ERR_INVALID_TIMESTEP for dt not finite and > 0, `_validate_state`'s, PV_ERR_OUT_OF_MEMORY when
+    # the scratch buffers can't grow (Rust aborts), and PV_ERR_DIVERGED when a height or velocity comes out non-finite
+    # (the state then holds the step). Mirrors `step`, with ADR 0002 #30 and #31.
     #must_use
     fn step(self, dt: f64): Result {
         var trace = _pv_span(_PV_LOG_SHALLOW, "shallow::step", "nx", self.nx, "ny", self.ny, 0, 0);
-        if (_pv_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
+        if (f64_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
         var vt, vv = self._validate_state();
         if (is_err_result(vt) == 1) { _pv_span_end(trace); return Err(vv); }
         var size = vv;
@@ -595,7 +631,8 @@ impl PvShallowWater {
         var svy = self.scratch_vy.data;
         var sh = self.scratch_h.data;
 
-        # Zero the velocity in dry cells, then snapshot the state.
+        # Zero the velocity in dry cells and lift a surface that lies below its ground to it (ADR 0002 #31), then
+        # snapshot the state.
         for (var i = 0; i < size; i = i + 1) {
             var h0: f64 = load64(hp + i * 8);
             var g0: f64 = load64(gp + i * 8);
@@ -603,6 +640,7 @@ impl PvShallowWater {
                 store64(up + i * 8, zw);
                 store64(vp + i * 8, zw);
             }
+            if (h0 < g0) { store64(hp + i * 8, _pv_bits(g0)); }
         }
         for (var i = 0; i < size; i = i + 1) {
             store64(svx + i * 8, load64(up + i * 8));
@@ -693,15 +731,12 @@ impl PvShallowWater {
                     nvy = nvy * decay;
                 }
 
-                # Breaking: extra damping where the free-surface slope exceeds the threshold.
+                # Breaking: extra damping at a front, where surface and depth are both steeper than the threshold.
                 if (brk_thr > 0.0 && brk_diss > 0.0) {
-                    var slope: f64 = 0.0;
-                    if (_pv_sw_slope(sh, gp, nx, i, dry_thr, inv_2dx, &slope) == 1) {
-                        if (slope > brk_thr) {
-                            var bdecay: f64 = 1.0 / (1.0 + (brk_diss * dt));
-                            nvx = nvx * bdecay;
-                            nvy = nvy * bdecay;
-                        }
+                    if (_pv_sw_breaks(sh, gp, nx, i, dry_thr, inv_2dx, brk_thr) == 1) {
+                        var bdecay: f64 = 1.0 / (1.0 + (brk_diss * dt));
+                        nvx = nvx * bdecay;
+                        nvy = nvy * bdecay;
                     }
                 }
 
@@ -720,48 +755,11 @@ impl PvShallowWater {
                 if (self._apply_dispersion() == 0) { _pv_span_end(trace); return Err(PV_ERR_OUT_OF_MEMORY); }
             }
         } else {
-            # 2b. Dispersion first, so the filtered velocity drives the mass flux; 3b. continuity with
-            #     face-averaged fluxes, walls (zero flux) on the boundary ring's faces.
+            # 2b. Dispersion first, so the filtered velocity drives the mass flux; 3b. continuity.
             if (disp > 0.0) {
                 if (self._apply_dispersion() == 0) { _pv_span_end(trace); return Err(PV_ERR_OUT_OF_MEMORY); }
             }
-            for (var y = 1; y < ny - 1; y = y + 1) {
-                for (var x = 1; x < nx - 1; x = x + 1) {
-                    var i = y * nx + x;
-                    var d_i: f64 = _pv_sw_depth(sh, gp, i);
-                    var vxi: f64 = load64(up + i * 8);
-                    var vyi: f64 = load64(vp + i * 8);
-                    var hu_right: f64 = 0.0;
-                    if (x + 2 != nx) {
-                        var dr: f64 = _pv_sw_depth(sh, gp, i + 1);
-                        var vr: f64 = load64(up + (i + 1) * 8);
-                        hu_right = 0.5 * ((d_i * vxi) + (dr * vr));
-                    }
-                    var hu_left: f64 = 0.0;
-                    if (x != 1) {
-                        var dl: f64 = _pv_sw_depth(sh, gp, i - 1);
-                        var vl: f64 = load64(up + (i - 1) * 8);
-                        hu_left = 0.5 * ((d_i * vxi) + (dl * vl));
-                    }
-                    var hv_top: f64 = 0.0;
-                    if (y + 2 != ny) {
-                        var dt2: f64 = _pv_sw_depth(sh, gp, i + nx);
-                        var vtt: f64 = load64(vp + (i + nx) * 8);
-                        hv_top = 0.5 * ((d_i * vyi) + (dt2 * vtt));
-                    }
-                    var hv_bottom: f64 = 0.0;
-                    if (y != 1) {
-                        var db: f64 = _pv_sw_depth(sh, gp, i - nx);
-                        var vb: f64 = load64(vp + (i - nx) * 8);
-                        hv_bottom = 0.5 * ((d_i * vyi) + (db * vb));
-                    }
-                    var flux_div: f64 = (((hu_right - hu_left) + hv_top) - hv_bottom) * inv_dx;
-                    var hcur: f64 = load64(hp + i * 8);
-                    var gcur: f64 = load64(gp + i * 8);
-                    var nh: f64 = _pv_max(hcur - (flux_div * dt), gcur);
-                    store64(hp + i * 8, _pv_bits(nh));
-                }
-            }
+            self._continuity(dt);
         }
 
         self._enforce_boundary();
@@ -770,11 +768,85 @@ impl PvShallowWater {
             var a: f64 = load64(hp + i * 8);
             var b: f64 = load64(up + i * 8);
             var c: f64 = load64(vp + i * 8);
-            if (_pv_is_finite(a) == 0 || _pv_is_finite(b) == 0 || _pv_is_finite(c) == 0) {
+            if (f64_is_finite(a) == 0 || f64_is_finite(b) == 0 || f64_is_finite(c) == 0) {
                 _pv_span_end(trace); return Err(PV_ERR_DIVERGED);
             }
         }
         _pv_span_end(trace); return Ok(0);
+    }
+
+    # The default path's continuity: η of each interior cell from the mass fluxes through its four faces, a face's
+    # flux the mean of its two cells' h·u from the snapshot's depths, a wall's 0. Rust's update, but a cell gives no
+    # more than it holds: where its outgoing fluxes ask for more, each is scaled by held / asked. A face's two cells
+    # use one flux, and no surface of the snapshot lies below its ground, so the clamp at the ground has only rounding
+    # to take up and the volume is kept (in Rust a dry cell gives water that it doesn't have, and water that flows
+    # onto a cell whose surface lies below its ground is lost, ADR 0002 #31). The first pass is Rust's and finds the
+    # cells that ask for too much; only when there is one does the second repeat it with the limits. An overflowing sum
+    # sets no limit, so a state that diverges is still seen. scratch_lap holds the limits, and its row 0, a part of the
+    # ring, the fluxes of the faces below the current row. It is zeros again at the end, as in Rust, where a step
+    # without dispersion doesn't write it (`debug` prints it).
+    fn _continuity(self, dt: f64) {
+        var nx = self.nx;
+        var ny = self.ny;
+        var inv_dx: f64 = 1.0 / self.dx;
+        var sh = self.scratch_h.data;
+        var lim = self.scratch_lap.data;
+        var gp = self.ground.data;
+        var hp = self.height.data;
+        var up = self.vx.data;
+        var vp = self.vy.data;
+        var zero: f64 = 0.0;
+        var limited = 0;
+        for (var pass = 0; pass <= limited; pass = pass + 1) {
+            for (var x = 0; x < nx; x = x + 1) { store64(lim + x * 8, _pv_bits(zero)); }
+            for (var y = 1; y < ny - 1; y = y + 1) {
+                var f_left: f64 = 0.0;
+                for (var x = 1; x < nx - 1; x = x + 1) {
+                    var i = y * nx + x;
+                    var d_i: f64 = _pv_sw_depth(sh, gp, i);
+                    var f_right: f64 = 0.0;
+                    if (x + 2 != nx) {
+                        var ui: f64 = load64(up + i * 8);
+                        var dr: f64 = _pv_sw_depth(sh, gp, i + 1);
+                        var ur: f64 = load64(up + (i + 1) * 8);
+                        f_right = 0.5 * ((d_i * ui) + (dr * ur));
+                        if (pass == 1) { f_right = _pv_sw_limited(f_right, lim, i, i + 1); }
+                    }
+                    var f_top: f64 = 0.0;
+                    if (y + 2 != ny) {
+                        var vi: f64 = load64(vp + i * 8);
+                        var da: f64 = _pv_sw_depth(sh, gp, i + nx);
+                        var va: f64 = load64(vp + (i + nx) * 8);
+                        f_top = 0.5 * ((d_i * vi) + (da * va));
+                        if (pass == 1) { f_top = _pv_sw_limited(f_top, lim, i, i + nx); }
+                    }
+                    var f_bottom: f64 = load64(lim + x * 8);
+                    store64(lim + x * 8, _pv_bits(f_top));
+                    if (pass == 0) {
+                        var out: f64 = 0.0;
+                        if (f_right > 0.0) { out = out + f_right; }
+                        if (f_left < 0.0) { out = out - f_left; }
+                        if (f_top > 0.0) { out = out + f_top; }
+                        if (f_bottom < 0.0) { out = out - f_bottom; }
+                        var asked: f64 = (out * inv_dx) * dt;
+                        var li: f64 = 1.0;
+                        if (asked > d_i && f64_is_finite(asked) == 1) {
+                            li = d_i / asked;
+                            limited = 1;
+                        }
+                        store64(lim + i * 8, _pv_bits(li));
+                    }
+                    var div: f64 = (((f_right - f_left) + f_top) - f_bottom) * inv_dx;
+                    var h0: f64 = load64(sh + i * 8);
+                    var gi: f64 = load64(gp + i * 8);
+                    var nh: f64 = _pv_max(h0 - (div * dt), gi);
+                    store64(hp + i * 8, _pv_bits(nh));
+                    f_left = f_right;
+                }
+            }
+        }
+        memset(lim, 0, nx * ny * 8);
+        return 0;
     }
 
     # The finite-volume update of (h, hu, hv) from the step's snapshot: well-balanced HLL fluxes on the four faces of
@@ -1015,6 +1087,16 @@ fn _pv_sw_up(f, i, vel: f64, stride, inv_dx: f64): f64 {
     var ff: f64 = load64(f + (i + stride) * 8);
     var r2: f64 = (ff - fi) * inv_dx;
     return r2;
+}
+
+# The face flux f (> 0 out of cell a into b, < 0 the other way) scaled by the limit of the cell that it leaves.
+#must_use
+fn _pv_sw_limited(f: f64, lim, a, b): f64 {
+    var from = b;
+    if (f > 0.0) { from = a; }
+    var l: f64 = load64(lim + from * 8);
+    var r: f64 = f * l;
+    return r;
 }
 
 # max(η − z, 0) at k on the snapshot.

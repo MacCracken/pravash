@@ -53,6 +53,17 @@ the port waits on an upstream release.
   - The ledger is the single list of what pravash still owns on a library's behalf. Rows still open at 2.0
     carry over to the 2.x roadmap.
 
+## Amendment 2026-12-24 (2.1.0)
+
+The first conversions: cyrius 6.7.19 to 6.7.24, with the ganita and bayan it carries, shipped what L1, L2, L9, L14,
+L15, L16 and L17 asked for, and the stand-ins are gone. Two outcomes the decision didn't name came up, and the ledger
+records each where it applies:
+- **The library ships, and the stand-in stays as pravash's own** (L7, and L16's Debug builders): the library's function
+  has another meaning, and pravash wants its own. The row closes with the reason.
+- **The library ships, and converting costs something else** (L3 to L6 and L8: hisab would enter every consumer's
+  compile; L13: a breaking change). The row stays open with the cost named, because nothing upstream is left to wait
+  for.
+
 ## Alternatives considered
 
 - **Wait for the libraries**: rejected by the maintainer. It would tie the port's schedule to several other

@@ -76,7 +76,7 @@ fn main() {
 
     test_group("test_kolmogorov_scale");
     var eta: f64 = kolmogorov_scale(0.000001, 0.01);
-    assert(eta > 0.0 && _pv_is_finite(eta) == 1, "positive and finite");
+    assert(eta > 0.0 && f64_is_finite(eta) == 1, "positive and finite");
 
     test_group("test_kolmogorov_zero_dissipation");
     var ki: f64 = kolmogorov_scale(0.000001, 0.0);

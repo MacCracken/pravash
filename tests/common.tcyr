@@ -277,7 +277,7 @@ fn test_soa() {
     var d2: f64 = s2.distance_squared(0, 1);
     assert(near(d2, 25.0, TOL) == 1, "25");
     var oob: f64 = s2.distance_squared(0, 2);
-    assert_eq(_pv_is_nan(oob), 1, "out of range is NaN, where Rust panics (ADR 0002 #8)");
+    assert_eq(f64_is_nan(oob), 1, "out of range is NaN, where Rust panics (ADR 0002 #8)");
     PvParticleSoa_drop(&s2);
 
     test_group("test_soa_empty");
@@ -645,6 +645,30 @@ fn test_hardening() {
     return 0;
 }
 
+# Cyrius-only: the constants that aren't Rust's.
+fn test_constants() {
+    test_group("standard_gravity");
+    var g: f64 = PV_STANDARD_GRAVITY;
+    assert_eq(_pv_bits(g), 0x40239D013A92A305, "9.80665, exact by convention");
+    var c: PvFluidConfig = PvFluidConfig_water_2d();
+    assert_eq(_pv_bits(c.gravity.y), 0xC0239EB851EB851F, "the preset keeps Rust's -9.81");
+    c.gravity = PvVec3_new(0.0, -g, 0.0);
+    assert_eq(_pv_bits(c.gravity.y), 0xC0239D013A92A305, "until a caller sets the standard one");
+    var vt, vv = c.validate();
+    assert_eq(is_err_result(vt), 0, "which validates");
+
+    test_group("std_float_constants_match_the_stdlib");
+    assert_eq(_pv_bits(PV_F64_MAX), _pv_bits(F64_MAX), "f64::MAX");
+    assert_eq(_pv_bits(PV_F64_INFINITY), _pv_bits(F64_INFINITY), "f64::INFINITY");
+    assert_eq(_pv_bits(PV_F64_NEG_INFINITY), _pv_bits(F64_NEG_INFINITY), "f64::NEG_INFINITY");
+    assert_eq(_pv_bits(PV_F64_NAN), _pv_bits(F64_NAN), "f64::NAN");
+    assert_eq(_pv_bits(PV_F64_PI), F64_PI, "f64::consts::PI (an untyped word in the stdlib)");
+    var e1: f64 = f32_to(PV_F32_EPSILON);
+    var e2: f64 = f32_to(F32_EPSILON);
+    assert_eq(_pv_bits(e1), _pv_bits(e2), "f32::EPSILON");
+    return 0;
+}
+
 # Runs the ported common tests.
 fn main() {
     alloc_init();
@@ -660,6 +684,7 @@ fn main() {
     test_clone();
     test_debug_kinds();
     test_hardening();
+    test_constants();
     return assert_summary();
 }
 

@@ -51,7 +51,7 @@ fn main() {
     var t, v = terminal_velocity(1.0, 9.81, 1.225, sphere, 0.01);
     var vt: f64 = v;
     assert(is_err_result(t) == 0, "Ok");
-    assert(vt > 0.0 && _pv_is_finite(vt) == 1, "positive and finite");
+    assert(vt > 0.0 && f64_is_finite(vt) == 1, "positive and finite");
 
     test_group("test_terminal_velocity_zero_denom");
     assert(tv_err(1.0, 9.81, 0.0, sphere, 0.01) == 1, "ρ = 0");

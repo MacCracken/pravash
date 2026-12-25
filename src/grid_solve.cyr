@@ -2,20 +2,20 @@
 # and its matrix-free linear conjugate gradient, transcribed into caller scratch (ADR 0003).
 #
 # Each is 1.4.0's algorithm in its operation order, so the rows compare against 1.3.0's own calls: the sums run
-# in index order, the transforms' sines are correctly rounded (src/crmath.cyr, ledger L1, ADR 0004), and nothing
+# in index order, the transforms' sines are correctly rounded (src/mathx.cyr, ADR 0004), and nothing
 # allocates. The caller owns every buffer, so the step path stays flat (port plan §7.5).
 #
 # The DST's sines come from a table the caller keeps (`_pv_dst_sines`): hisab computes sin(π·(i+1)·(k+1)/(n+1))
 # inside the sum, n² calls a transform, but each value depends only on (i, k, n), so one table per length gives the
 # same bits with n² calls in all. The grid keeps one per transform length across steps (src/grid.cyr).
 #
-# UPSTREAM(L6): hisab:docs/development/issues/2026-11-11-dst-allocates-per-call.md
-#   replace `_pv_dst` / `_pv_idst` with hisab's `num_dst` / `num_idst` once they write into caller scratch from a
-#   caller-kept sine table (a plan), with the DST rows re-bounded for their algorithm; parity: the DST pressure rows
-#   of tests/golden/grid.tsv and grid.cr.tsv.
-# UPSTREAM(L5): hisab:docs/development/issues/2026-11-11-no-matrix-free-linear-cg.md
-#   replace `_pv_cg` with hisab's linear CG once it ships; parity: the CG pressure rows of tests/golden/grid.tsv
-#   (iterations class A, solution class B).
+# UPSTREAM(L6): hisab:docs/development/issues/archived/2026-11-11-dst-allocates-per-call.md
+#   hisab 3.4.2 has the forms these wait for, `num_dst_into` / `num_idst_into` with a caller's plan and scratch.
+#   Replacing `_pv_dst` / `_pv_idst` needs hisab in production scope (port plan §8), and the DST rows re-bounded for its
+#   algorithm; parity: the DST pressure rows of tests/golden/grid.tsv and grid.cr.tsv.
+# UPSTREAM(L5): hisab:docs/development/issues/archived/2026-11-11-no-matrix-free-linear-cg.md
+#   hisab 3.4.2 has a matrix-free linear CG. Replacing `_pv_cg` needs hisab in production scope too; parity: the CG
+#   pressure rows of tests/golden/grid.tsv (iterations class A, solution class B).
 
 # The n² sines of the DST-I of length n into out (row k, entry i): out[k·n + i] = sin(((π·(i+1))·(k+1))/(n+1)), the
 # value and argument of hisab 1.4.0 `num::dst`'s term (i, k), correctly rounded. Nothing for n ≤ 0.

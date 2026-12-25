@@ -7,8 +7,8 @@
 # consumer configures sakshi (its level, output, hook) and sees pravash's spans and events among its own: until
 # pravash's init runs, every target follows sakshi's level.
 #
-# `logging_init()` and `logging_init_with_level(level, len)` mirror `init` and `init_with_level`: the first call wins
-# (Rust's `try_init`), and sakshi then writes to stdout, as the fmt layer does. Each target's level is what
+# `pv_logging_init()` and `pv_logging_init_with_level(level, len)` mirror `init` and `init_with_level`: the first call
+# wins (Rust's `try_init`), and sakshi then writes to stdout, as the fmt layer does. Each target's level is what
 # tracing-subscriber 0.3.23's `EnvFilter` decides: PRAVASH_LOG parsed strictly when it is set (set to "", it enables
 # nothing), and the default parsed leniently when it is unset or doesn't parse (an invalid directive dropped, error
 # when none is left). A directive is `target=level`, `target` or `level` (a name in any case, 0–5, or "" for error);
@@ -17,11 +17,16 @@
 # untrimmed one. Directives with a span name or fields (`[span]`, `{field}`) are checked as syntax and decide nothing:
 # sakshi has no span-scoped filter, and a field filter matches no field-less callsite (ADR 0002 #28).
 #
-# `logging_init_profiling(guard)` mirrors `init_profiling`: a chrome://tracing Trace Event file `trace-<unix µs>.json`
-# in the working directory, written through a sakshi hook until `PvFlushGuard_drop` (ledger L11).
+# `pv_logging_init_profiling(guard)` mirrors `init_profiling`: a chrome://tracing Trace Event file
+# `trace-<unix µs>.json` in the working directory, written through a sakshi hook until `PvFlushGuard_drop` (ledger L11).
 #
-# UPSTREAM(L11): sakshi:docs/development/issues/2026-11-11-no-chrome-trace-export.md — replace the hook writer with
-#   sakshi's Trace Event exporter once it ships; parity: tests/logging.tcyr's trace-file group.
+# The three without the prefix (`logging_init`, …) are 2.0's names, kept as aliases. A program has one namespace, and
+# another library in it may define a `logging_init` too (goonj 2.3.2 does): the last one included then answers that name
+# for both. pravash never calls its own aliases, so the prefixed names reach pravash whatever else is included.
+#
+# UPSTREAM(L11): sakshi:docs/development/issues/archive/2026-11-11-no-chrome-trace-export.md
+#   sakshi 2.6.0 exports Trace Events, but its spans carry no fields and no target, which tracing-chrome writes as
+#   `args` and `cat`. Replace the hook writer once they do; parity: tests/logging.tcyr's trace-file group.
 #
 # Not thread-safe while tracing: sakshi has one span stack per process (its single-threaded contract). pravash's
 # worker pool enters no span and emits no event.
@@ -329,14 +334,17 @@ fn _pv_log_filter(env, n, has, dflt, dn, out) {
 
 # ── init ────────────────────────────────────────────────────────────────────────────
 
-# `logging_init_with_level("info", 4)`. Mirrors `logging::init`.
-fn logging_init(): i64 {
-    return logging_init_with_level("info", 4);
+# `pv_logging_init_with_level("info", 4)`. Mirrors `logging::init`.
+fn pv_logging_init(): i64 {
+    return pv_logging_init_with_level("info", 4);
 }
+
+# `pv_logging_init` under its 2.0 name.
+fn logging_init(): i64 { return pv_logging_init(); }
 
 # Sets each target's level from PRAVASH_LOG, or from the `len` bytes of the default directives at `level` (above), and
 # sends sakshi's text to stdout: 1, or 0 when an init already ran (nothing changes). Mirrors `logging::init_with_level`.
-fn logging_init_with_level(level, len): i64 {
+fn pv_logging_init_with_level(level, len): i64 {
     if (_pv_log_init_done == 1) { return 0; }
     _pv_log_init_done = 1;
     var env = getenv("PRAVASH_LOG");
@@ -359,6 +367,9 @@ fn logging_init_with_level(level, len): i64 {
     sakshi_set_output_fd(1);
     return 1;
 }
+
+# `pv_logging_init_with_level` under its 2.0 name.
+fn logging_init_with_level(level, len): i64 { return pv_logging_init_with_level(level, len); }
 
 # ── spans and events ────────────────────────────────────────────────────────────────
 
@@ -483,7 +494,7 @@ fn _pv_warn(t, message, k1, v1, k2, v2, k3, v3) {
 # source location) have no Cyrius counterpart and are left out, as is an event's `event <file>:<line>` name: here
 # `event <target>` (ADR 0002 #28).
 
-# The guard `logging_init_profiling` fills: the file, and whether the writer is installed. Mirrors
+# The guard `pv_logging_init_profiling` fills: the file, and whether the writer is installed. Mirrors
 # `tracing_chrome::FlushGuard`.
 struct PvFlushGuard {
     fd;
@@ -494,12 +505,15 @@ var _pv_tr_fd = 0 - 1;
 var _pv_tr_prev_level = 0;
 var _pv_tr_path: u8[64];
 
-# The path of the last trace file logging_init_profiling created (a C string; "" before one).
+# The path of the last trace file pv_logging_init_profiling created (a C string; "" before one).
 #must_use
 fn _pv_trace_path(): i64 {
     return &_pv_tr_path;
 }
-var _pv_tr_buf: u8[8192];
+
+# The bytes that wait to be written to the file: a freelist block of _PV_TR_CAP bytes while a trace is open, else 0.
+const _PV_TR_CAP = 8192;
+var _pv_tr_buf = 0;
 var _pv_tr_len = 0;
 var _pv_tr_count = 0;
 var _pv_tr_t0 = 0;
@@ -528,18 +542,19 @@ fn _pv_tr_write_all(fd, p, n): i64 {
 # already short).
 fn _pv_tr_flush() {
     if (_pv_tr_fd >= 0 && _pv_tr_len > 0) {
-        var e = _pv_tr_write_all(_pv_tr_fd, &_pv_tr_buf, _pv_tr_len);
+        var e = _pv_tr_write_all(_pv_tr_fd, _pv_tr_buf, _pv_tr_len);
         if (e != 0 && _pv_tr_err == 0) { _pv_tr_err = e; }
     }
     _pv_tr_len = 0;
     return 0;
 }
 
-# Appends the n bytes at p to the file's buffer.
+# Appends the n bytes at p to the file's buffer (nothing without one: no trace is open).
 fn _pv_tr_put_n(p, n) {
+    if (_pv_tr_buf == 0) { return 0; }
     for (var k = 0; k < n; k = k + 1) {
-        if (_pv_tr_len >= 8192) { _pv_tr_flush(); }
-        store8(&_pv_tr_buf + _pv_tr_len, load8(p + k));
+        if (_pv_tr_len >= _PV_TR_CAP) { _pv_tr_flush(); }
+        store8(_pv_tr_buf + _pv_tr_len, load8(p + k));
         _pv_tr_len = _pv_tr_len + 1;
     }
     return 0;
@@ -716,22 +731,30 @@ fn _pv_tr_hook(ts, level, category, msg, msg_len, sixth): i64 {
 }
 
 # Starts chrome://tracing output to `trace-<unix µs>.json` in the working directory and fills *guard: 1, or 0 when the
-# file can't be created. Every target then enables TRACE through sakshi's hook, which the writer takes over; when an
-# init already ran, the file is written empty instead (Rust's: its layer isn't registered when a subscriber is); while
-# another trace is open, the new file is written empty and closed at once, and that trace goes on. The trace is
-# closed by PvFlushGuard_drop. The writer takes sakshi's output while it runs, and the drop sends it to stderr, not
-# to a consumer's own sakshi output. Mirrors `logging::init_profiling`.
+# file can't be created or there is no memory for its buffer. Every target then enables TRACE through sakshi's hook,
+# which the writer takes over; when an init already ran, the file is written empty instead (Rust's: its layer isn't
+# registered when a subscriber is); while another trace is open, the new file is written empty and closed at once, and
+# that trace goes on. The trace is closed by PvFlushGuard_drop. The writer takes sakshi's output while it runs, and
+# the drop sends it to stderr, not to a consumer's own sakshi output. Mirrors `logging::init_profiling`.
 #must_use
-fn logging_init_profiling(guard: *PvFlushGuard): i64 {
+fn pv_logging_init_profiling(guard: *PvFlushGuard): i64 {
     guard.fd = 0 - 1;
     guard.active = 0;
+    var buf = 0;
+    if (_pv_tr_fd < 0) {
+        buf = fl_alloc(_PV_TR_CAP);
+        if (buf == 0) { return 0; }
+    }
     var name[64];
     var n = _pv_log_put(&name, 0, 63, "trace-");
     n = _pv_log_put_int(&name, n, 63, clock_epoch_ns() / 1000);
     n = _pv_log_put(&name, n, 63, ".json");
     store8(&name + n, 0);
     var fd = file_open(&name, O_WRONLY | O_CREAT | O_TRUNC, 420);
-    if (fd < 0) { return 0; }
+    if (fd < 0) {
+        fl_free(buf);
+        return 0;
+    }
     memcpy(&_pv_tr_path, &name, n + 1);
     if (_pv_tr_fd >= 0) {
         # A trace is open: this one is the empty list, written now, and the open trace's state is left alone.
@@ -742,6 +765,7 @@ fn logging_init_profiling(guard: *PvFlushGuard): i64 {
     guard.fd = fd;
     _pv_tr_err = 0;
     _pv_tr_fd = fd;
+    _pv_tr_buf = buf;
     _pv_tr_len = 0;
     _pv_tr_count = 0;
     _pv_tr_put("[\n");
@@ -755,6 +779,10 @@ fn logging_init_profiling(guard: *PvFlushGuard): i64 {
     guard.active = 1;
     return 1;
 }
+
+# `pv_logging_init_profiling` under its 2.0 name.
+#must_use
+fn logging_init_profiling(guard: *PvFlushGuard): i64 { return pv_logging_init_profiling(guard); }
 
 impl PvFlushGuard {
     # Writes out what the trace holds so far: 0, or the trace's first write error (a negative errno). Mirrors
@@ -781,6 +809,8 @@ fn PvFlushGuard_drop(guard: *PvFlushGuard): i64 {
     }
     _pv_tr_put("\n]");
     _pv_tr_flush();
+    fl_free(_pv_tr_buf);
+    _pv_tr_buf = 0;
     var r = file_close(guard.fd);
     if (r < 0 && _pv_tr_err == 0) { _pv_tr_err = r; }
     _pv_tr_fd = 0 - 1;

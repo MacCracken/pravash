@@ -2,6 +2,118 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-24
+
+cyrius 6.7.24, and what it brings: pravash's own copies of the correctly rounded functions, the stable sort, the fmod
+and the float printers are gone, and the stdlib's, ganita's and bayan's do the work. The shallow-water step no longer
+slows water on a steep bed as a breaking wave, and its default scheme keeps the volume. The JSON text is serde_json's,
+byte for byte.
+- **The answers.** The golden corpus replays with 67,270 rows ok, 737 accepted and none pending (2.0.1: 67,276, 728 and
+  3). The three that were pending are the three documents under Fixed. Of the other 68,004 rows, 29 have other bits than
+  in 2.0.1, on x86_64 Linux and Windows alike ([the comparison](docs/development/port-parity.md), §33):
+  - Nine are the shallow-water repairs' below.
+  - Six are the autodiff gradient's (`src/compute_ad.cyr`, outside the bundle). One component of each moved by 1 ulp,
+    five of the six nearer to the exact derivative: hisab 3.6.0 rounds its sine, cosine, exp and pow correctly.
+  - Fourteen are NaN, as they were, with the sign bit clear where it was set (under Changed).
+  - On aarch64, 22 changed: the same nine, and 13 of the gradient's, by 1 ulp too. In 2.0.1, seven rows of the gradient
+    were other numbers on aarch64 than on x86_64. Now none is: in every row, a result that is a number has the same bits
+    on all three.
+- **What a consumer has to do:** build with cyrius 6.7.23 or later. `cyrius deps` finds the two stdlib modules that
+  are new to the bundle's list, `float_text` and `sort`. No public name went away and no layout moved.
+- **Checks:** 1,755 in 19 suites, up from 1,480 in 18 (the 1,499 that 2.0.1 gives below counts its 19 files as well).
+
+### Changed
+- **`ShallowWater` no longer slows water on a steep bed as a breaking wave**
+  ([ADR 0002 #30](docs/adr/0002-port-api-divergences.md)). `is_breaking` and the step's breaking dissipation compared
+  the slope of the surface with `breaking_threshold`, so every cell of an even sheet on a bed steeper than 0.5 counted
+  as a front. The slope of the depth has to exceed the threshold too. A 50 mm sheet on a slope of 0.51 ran at 0.756 m/s
+  and runs at 1.841 (Manning's formula: 1.938). Over level ground nothing changes.
+- **The default shallow-water scheme keeps its volume** ([ADR 0002 #31](docs/adr/0002-port-api-divergences.md)). A
+  cell's fluxes could take more water than the cell held, so a run on a slope ended with more than it began with: 1.98
+  times after 20 minutes on a 5 % slope, 4.55 times after 10 minutes on a 20 % slope. Each cell now gives no more than
+  it holds, and both runs end within 1.1e-14 of what they began with.
+  - It lost water too, where it flowed onto a dry cell whose surface lay below its ground. `PvShallowWater_new` sets
+    every surface to the water's height, so a wall or a beach raised after it leaves such cells. A metre of water that
+    moves at 1 m/s towards a bed raised to 2 m went from 0.36 to 0.3598 m³ in the first step. On level ground such a
+    cell also drove the water beside it by a drop that isn't there: half a metre of water beside a dry cell whose
+    surface was a metre below the ground gained three times its due speed in that step. A step now takes such a surface
+    to be at the ground.
+  - None of this moves a bit of a step in which the fluxes ask no cell for more water than it held at the start, and no
+    surface lies below its ground.
+  - `use_riemann = 1` is unchanged by it. That scheme keeps the volume at steps up to `cfl_dt(0.25)`, as it did. A
+    longer one can take more from a cell than it holds, and then makes water. The README and `step` say so now.
+- **JSON:** the text a value is written as is serde_json's, byte for byte
+  ([ADR 0002 #6 and #10](docs/adr/0002-port-api-divergences.md)). Before, a float could have other digits (always ones
+  that read back to it), and an f32 was written with its f64's digits: `0.05` was `0.05000000074505806`.
+- **Logging:** the init functions are `pv_logging_init`, `pv_logging_init_with_level` and `pv_logging_init_profiling`.
+  The names without `pv_` stay as aliases until 3.0.0. goonj defines `logging_init` too, and in a program with both
+  the last one included took the other's calls.
+- **NaN results** of the correctly rounded functions are ganita's, and what calls them (`equation_of_state_tait`) can
+  return them:
+  - sin and cos of ±∞, and pow of a negative number to a power that is not an integer, are 0x7FF8000000000000 on
+    x86_64, as on aarch64. x86_64 gave 0xFFF8000000000000.
+  - exp, ln, log10, sin, cos and cbrt of a signalling NaN return it quieted. They returned it as it was.
+  - pow(1, sNaN) and pow(sNaN, ±0) are that NaN, quieted. They were 1.
+- **The toolchain** is cyrius 6.7.24 (was 6.7.18), with ganita 1.5.1, bayan 1.11.7 and sakshi 2.7.1, and hisab 3.6.0
+  (was 3.4.1) for the tests.
+- **Tests:** the digests that `tests/parity.tcyr` prints to compare targets missed a sign bit that changed in an even
+  number of results, since the changes cancelled. Each word is now mixed further and any NaN counts as one value, so every
+  digest has a new value. On x86_64 Linux 2.0.1's code gives the same ones, and pravash's functions give them on all
+  three targets.
+- **CI and the release** download the cyrius installer to a file and then run it. Piped into a shell, a download that
+  broke off could run half a script.
+- **The LICENSE notice** now says version 3 only, as the manifest always did.
+
+### Added
+- **`PV_STANDARD_GRAVITY`**, 9.80665 m/s². The defaults and the two bridge formulas keep Rust's 9.81, and their
+  comments say so.
+- **What to set for water that runs down a slope,** in the README and at `PvShallowWater_new` and `step`: the default
+  damping takes the speed down to 1/e in a second, and cells have to be much smaller than h/S.
+
+### Fixed
+- **JSON:**
+  - **A decode inside an `alloc_push` scope** broke the next one. The parsed tree's memory came from the caller's
+    scope, and the module went on using it after the scope was gone: the next decode crashed. The memory is the
+    module's own now, and the next decode gives back all of it but one block (it kept every block for the life of the
+    process).
+  - **Three documents that serde_json reads** are read: an integer above `i64::MAX` in a float field, a repeated field
+    that the type doesn't have, and the integer `-0`, which was read as +0.
+  - **A string in an ignored field** that holds a raw control character is refused, as serde_json refuses it. So is
+    one that is not UTF-8, which serde_json lets pass there.
+  - **A writer** grows the builder it is given on the Allocator the builder was made with, and gives the outgrown buffer
+    back.
+- **The autodiff gradient** (`src/compute_ad.cyr`, outside the bundle) had the same fault as the decoder. A first
+  gradient taken inside an `alloc_push` scope, or a scope of hisab's own, left its tape there, and the next one after the
+  scope was gone crashed. An `alloc_reset` broke it too. The tapes are the module's own memory now, and one that is
+  outgrown is given back (it was kept).
+- **A thread pool** gives back all its memory when it stops. A pool of 4 left 12,792 bytes behind (cyrius 6.7.18).
+- **Static data:** pravash puts 10,528 bytes of its own into a program that includes it, and put 81,472. The math
+  tables are ganita's, which the stdlib holds once for every library in a program; the trace file's buffer is
+  allocated while a trace is open; and the table of escapes for Debug text takes 4 bytes a number. If there is no
+  memory for the buffer, `pv_logging_init_profiling` returns 0.
+- **Rust's NaN rule for min and max** is the stdlib's since cyrius 6.7.21, and pravash's own copy of it is gone, with
+  its predicates and saturating casts. The results are the same bits.
+
+### Removed
+- `src/crmath.cyr`, `src/crlog.cyr`, their two table files, `src/fmtf.cyr` and the two table generators, 4,714 lines,
+  all of them private ([the conversion ledger](docs/development/pravash-port-plan.md), L1, L2, L9, L14, L15, L16 and
+  L17; L7, the 3 × 3 inverse, stays pravash's own).
+
+### Performance
+2.0.1 as cyrius 6.7.18 builds it against 2.1.0 as 6.7.24 builds it, on x86_64 Linux: both at once on two cores, which
+they then swap, the best of six runs, on a machine busy with other work
+([the record](docs/benchmarks-rust-v-cyrius.md)).
+- **Overall:** the median of 204 benchmarks takes 0.63 of the time. None takes longer; the highest is the 64 × 64 MAC
+  step, at 0.99. Most of that is the compiler: a plain loop over f64s, with nothing of pravash in it, takes 0.6 of the
+  time.
+- **The correctly rounded functions:** atan2 3,187 → 145 ns, pow 1,640 → 173 ns, sin 349 → 118 ns, exp 244 → 69 ns.
+  What calls them gains with them: a split into 8 particles 339 → 2.4 µs, a step of the sand column 960 → 160 µs, and
+  the step that starts a 15 × 15 grid 1.78 → 0.26 ms.
+- **Text:** a config's JSON 20.3 → 6.3 µs, the Debug text of eight f64s 80 → 31 µs.
+- **Large blocks,** which the freelist now keeps: a block of 1,000 particles 179 → 51 µs.
+- **A shallow-water step in which a cell is asked for more water than it holds** does its last pass twice: 17.7 ms on
+  128 × 128 cells with friction, and 14.3 ms when none is. In 2.0.1 the two took 25.9 and 23.5 ms.
+
 ## [2.0.1] - 2026-11-13
 
 The hardening pass (CLAUDE.md's P(-1)) on the Cyrius code, and Rust's departure from the tree.

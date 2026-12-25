@@ -7,7 +7,8 @@
 # - a `Vec` or an array is `[1.0, 2.0]`, and pretty one element a line; empty, it is `[]` in both forms;
 # - a unit variant is its name, and a variant with fields is a struct named after the variant;
 # - in the pretty form a nested value's lines are indented four more spaces (core's `PadAdapter`).
-# A float is Rust's shortest text (src/fmtf.cyr), an f32 as an f32; an integer is decimal; a bool `true` or `false`.
+# A float is Rust's shortest text (the stdlib's lib/float_text.cyr), an f32 as an f32; an integer is decimal; a bool
+# `true` or `false`.
 # Every field Rust declares is printed in its order, private scratch included; the port's own extras (the DST
 # plans, the solve buffers, the thread count) are not. A kind word outside its enum, which Rust can't hold, prints
 # as `Unknown`.
@@ -15,7 +16,26 @@
 # `PravashError` has no counterpart: a 2.0 error is a code with no payload (ADR 0002 #1), and `pv_error_name(code)`
 # gives its variant's name. The ai configs' Debug is in src/ai.cyr.
 #
-# UPSTREAM(L16): cyrius:docs/development/issues/2026-11-13-derive-debug-and-shortest-float-digits.md
+# The builders are written out here and not derived: cyrius's `#derive(Debug)` prints every field a type declares under
+# the type's own shapes, and these hold what Rust's don't show (the port's extras above, a column for a `Vec`, a kind
+# word for an enum).
+
+# ── floats ──────────────────────────────────────────────────────────────────────────
+
+# Appends x as Rust's `{:?}` (and `{:#?}`) writes an f64: the shortest digits that read back to it, positional from 1e-4
+# to below 1e16 with at least one fraction digit, else exponential; `NaN`, `inf`, `-inf`. 0, or -1 when the builder
+# can't grow. Mirrors `<f64 as Debug>::fmt`.
+#must_use
+fn _pv_debug_f64(sb, x: f64): i64 {
+    return fmt_float_debug_a(_sb_owner(sb), sb, x);
+}
+
+# Appends x as Rust's `{:?}` writes an f32: its own shortest digits, not its f64's. 0, or -1 when the builder can't
+# grow. Mirrors `<f32 as Debug>::fmt`.
+#must_use
+fn _pv_debug_f32(sb, x: f32): i64 {
+    return fmt_f32_debug_a(_sb_owner(sb), sb, x);
+}
 
 # ── the builders ────────────────────────────────────────────────────────────────────
 

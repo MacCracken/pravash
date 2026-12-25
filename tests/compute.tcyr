@@ -3,9 +3,9 @@
 # Rust's `Vec<f32>` buffers are `PvF32Column`s; `particles.density_pressure[0] = 1000.0` is `set(0, 1000.0)`. The
 # file also includes src/compute_ad.cyr, which ships outside the `[lib]` bundle (hisab is test-scope here). Cyrius-only
 # groups follow: the layouts, f32 rounding to nearest even, a backend implemented and called through `dyn`, the
-# autodiff gradient against analytical gradients and on a tape it has to grow, the derivatives against finite
-# differences (class R), and the f32 JSON reads' stand-in (ledger L15). Last, Rust's four `ignore`d doc examples,
-# written against the API and run (`doc_*`, M8 part a).
+# autodiff gradient against analytical gradients and on a tape it has to grow, the memory of its tapes, the derivatives
+# against finite differences (class R), and the f32 JSON reads (each decimal rounded once). Last, Rust's four `ignore`d
+# doc examples, written against the API and run (`doc_*`, M8 part a).
 
 include "tests/lib.cyr"
 include "src/compute_ad.cyr"
@@ -150,7 +150,7 @@ fn test_regressions() {
     test_group("test_dtait_drho_gamma_zero_finite");
     var d: f64 = PvKernelDerivatives_dtait_drho(1000.0, 1000.0, 10.0, 0.0);
     var d7: f64 = PvKernelDerivatives_dtait_drho(1000.0, 1000.0, 10.0, 7.0);
-    assert(_pv_is_finite(d) == 1 && near(d7, 100.0, 0.000000001) == 1, "γ = 0 finite, γ = 7 at rest c²");
+    assert(f64_is_finite(d) == 1 && near(d7, 100.0, 0.000000001) == 1, "γ = 0 finite, γ = 7 at rest c²");
 
     test_group("test_dpoly6_zero_radius");
     var z: f64 = PvKernelDerivatives_dpoly6_dr2(0.0, 0.0);
@@ -272,6 +272,85 @@ fn ad_long(t, vars, n): i64 {
     return acc;
 }
 
+# The one component of f's gradient at x, as bits; 0 when it is refused.
+fn ad_one(f, x: f64): i64 {
+    var a[8];
+    store64(&a, _pv_bits(x));
+    var p, n = PvKernelDerivatives_autodiff_gradient(f, &a, 1);
+    if (n != 1) { return 0; }
+    var g = load64(p);
+    fl_free(p);
+    return g;
+}
+
+# f(x) = x0 doubled 100 times, 100 operations: the gradient is 2^100. It fills a 64-node tape.
+fn ad_double(t, vars, n): i64 {
+    var y = load64(vars);
+    for (var k = 0; k < 100; k = k + 1) { y = ad_add(t, y, y); }
+    return y;
+}
+
+# A gradient after a scope has ended: its Allocator al is reset, its memory goes to the caller again, and the gradients
+# are right and leave it alone.
+fn after_scope(al) {
+    var six = 0x4018000000000000;
+    var reset = reset_via(al);
+    # The caller's next block is where the scope's first one was.
+    var n = 1024;
+    var mine = alloc_via(al, n * 8);
+    for (var i = 0; i < n; i = i + 1) { store64(mine + i * 8, 0x5A5A5A5A5A5A5A5A); }
+    var one = ad_one(&ad_sq, 3.0);
+    var nested = ad_one(&ad_nested, 3.0);
+    var intact = 1;
+    for (var i2 = 0; i2 < n; i2 = i2 + 1) { if (load64(mine + i2 * 8) != 0x5A5A5A5A5A5A5A5A) { intact = 0; } }
+    assert_eq(intact, 1, "a gradient after the scope leaves the caller's memory alone");
+    assert(one == six && nested == six, "and is right, a nested one too");
+    return 0;
+}
+
+# The memory of the tapes. It runs first, so that the tapes of depths 0 and 1 are made inside a scope.
+fn test_tape_memory() {
+    var six = 0x4018000000000000;
+    var poison = fl_poison_enable();
+    test_group("autodiff_tape_is_its_own");
+    var ar = arena_allocator_growable(65536);
+    assert_eq(alloc_push(ar), 0, "a scope of the stdlib's opens");
+    assert(ad_one(&ad_sq, 3.0) == six && ad_one(&ad_nested, 3.0) == six, "gradients inside it, one of them nested");
+    assert_eq(alloc_scope_used(), 0, "take nothing from it");
+    var pop = alloc_pop();
+    after_scope(ar);
+    var hr = arena_allocator_growable(65536);
+    var prev = hisab_alloc_scope(hr);
+    assert_eq(ad_one(&ad_double, 3.0), 0x4630000000000000, "a gradient that grows the tape, inside a scope of hisab's");
+    assert_eq(arena_used(allocator_state(hr)), 0, "takes nothing from it");
+    var own = hisab_alloc_scope(prev);
+    after_scope(hr);
+
+    test_group("autodiff_tape_memory");
+    assert_eq(fl_live_count(), 2, "one tape a depth is kept: the one outgrown is given back");
+    fl_fail_after(0);
+    assert_eq(ad_one(&ad_sq, 3.0), 0, "no memory for the variables: refused");
+    var x[2048];
+    memset(&x, 0, 2048);
+    fl_fail_after(1);
+    var bp, bn = PvKernelDerivatives_autodiff_gradient(&ad_sq, &x, 256);
+    fl_fail_after(0 - 1);
+    assert(bp == 0 && bn == 0, "none for a larger tape: refused");
+    assert(_pv_ad_tapes[0] == 0 && fl_live_count() == 1, "and the one outgrown is gone, with its memory");
+    assert_eq(ad_one(&ad_sq, 3.0), six, "the next gradient makes its own");
+    fl_fail_after(1);
+    assert_eq(ad_one(&ad_sq, 3.0), 0, "none for the result: refused");
+    fl_fail_after(0 - 1);
+    assert(fl_live_count() == 2 && ad_one(&ad_sq, 3.0) == six, "and the tape is kept");
+    var t = _pv_ad_tape_new(64, _PV_AD_NODE);
+    assert(t != 0, "a tape for nodes of hisab's size");
+    fl_free(t);
+    assert(_pv_ad_tape_new(64, 32) == 0 && _pv_ad_tape_new(64, 48) == 0, "and none for nodes of another");
+    assert(fl_live_count() == 2 && fl_poison_violations() == 0, "nothing lost, and nothing written past a block");
+    poison = fl_poison_disable();
+    return 0;
+}
+
 # Cyrius-only: the autodiff gradient, and the analytical derivatives against finite differences (class R).
 fn test_derivatives() {
     test_group("autodiff_matches_analytical_gradients");
@@ -294,11 +373,12 @@ fn test_derivatives() {
     assert(ln == 2 && l0 == 201.0 && l1 == 0.0, "a 1,000-node function grows the tape: (201, 0)");
     fl_free(lp);
     var used = alloc_used();
+    var kept = _pv_ad_tapes[0];
     for (var k = 0; k < 50; k = k + 1) {
         var rp, rn = PvKernelDerivatives_autodiff_gradient(&ad_f1, &x, 3);
         fl_free(rp);
     }
-    assert_eq(alloc_used() - used, 0, "50 more gradients on the kept tape take no heap");
+    assert(_pv_ad_tapes[0] == kept && alloc_used() - used == 0, "50 more gradients on the kept tape take no heap");
     var zp, zn = PvKernelDerivatives_autodiff_gradient(&ad_f1, &x, 0);
     assert(zp == 0 && zn == 0, "no inputs: nothing");
 
@@ -347,136 +427,96 @@ fn test_derivatives() {
     return 0;
 }
 
-# 2^k, exactly (repeated doubling or halving).
-fn pow2(k): f64 {
-    var x: f64 = 1.0;
-    for (var i = 0; i < k; i = i + 1) { x = x * 2.0; }
-    for (var j = 0; j > k; j = j - 1) { x = x * 0.5; }
-    return x;
+# The f32 pattern a number text reads as, or -1 when the read is refused.
+fn f32_of(s, n): i64 {
+    var w[8];
+    if (_pv_jr_f32(_pv_jr_parse(s, n), &w) == 0) { return 0 - 1; }
+    var x: f64 = load64(&w);
+    return f32_from(x);
 }
 
-# The sign the exact decimal comparison gives for the C string s against x.
-fn dcmp(s, x: f64): i64 {
-    return _pv_dec_cmp(s, strlen(s), x);
+# Asserts that the number text s reads as the f32 with the pattern `want`.
+fn want_f32(s, want, name) {
+    assert_eq(f32_of(s, strlen(s)), want, name);
+    return 0;
 }
 
-# The widened f32 the stand-in rounds x to, given the sign c: its bits, or -1 for ±∞.
-fn r32(x: f64, c): i64 {
-    var t, b = _pv_f32_round(x, c);
-    if (t == 0) { return 0 - 1; }
-    return b;
-}
-
-# The f32 reads' stand-in (ledger L15): the tie test, the rounding with a sign, the exact decimal comparison, the
-# integers, and the number text found by document position.
+# The f32 reads: the document's decimal rounded once, ties to even, whatever form it takes. The patterns are the exact
+# values' (computed in rational arithmetic), and serde_json 1.0.157's `float_roundtrip` reads the same ones.
 fn test_f32_reads() {
     test_group("compute_f32_reads");
-    var one: f64 = 1.0;
-    var u24: f64 = pow2(0 - 24);
-    var u23: f64 = pow2(0 - 23);
-    var m1: f64 = one + u24;
-    var up1: f64 = one + u23;
-    var t3: f64 = 3.0 * u24;
-    var m3: f64 = one + t3;
-    var s1: f64 = pow2(0 - 150);
-    var s3: f64 = 3.0 * s1;
-    var s0: f64 = pow2(0 - 151);
-    var p128: f64 = pow2(128);
-    var p103: f64 = pow2(103);
-    var big: f64 = p128 - p103;
-    var fmax: f64 = 340282346638528859811704183484516925440.0;
-    assert(_pv_f32_is_tie(m1) == 1 && _pv_f32_is_tie(m3) == 1, "1 + 2^-24 and 1 + 3·2^-24 are midpoints");
-    assert(_pv_f32_is_tie(one) == 0 && _pv_f32_is_tie(up1) == 0, "f32 values are not");
-    assert(_pv_f32_is_tie(s1) == 1 && _pv_f32_is_tie(s3) == 1 && _pv_f32_is_tie(s0) == 0, "the subnormal midpoints");
-    assert(_pv_f32_is_tie(big) == 1 && _pv_f32_is_tie(fmax) == 0, "2^128 − 2^103 is the overflow midpoint");
-    var e39: f64 = 1000000000000000000000000000000000000000.0;
-    var zero: f64 = 0.0;
-    assert(_pv_f32_is_tie(e39) == 0 && _pv_f32_is_tie(zero) == 0, "nor are 1e39 and 0");
-
-    assert(r32(m1, 0) == _pv_bits(one) && r32(m1, 1) == _pv_bits(up1) && r32(m1, 0 - 1) == _pv_bits(one),
-      "a tie: even, or the side the decimal lies on");
-    var up3: f64 = one + pow2(0 - 22);
-    assert(r32(m3, 0) == _pv_bits(up3) && r32(m3, 0 - 1) == _pv_bits(up1), "1 + 3·2^-24: up to even, or down");
-    var nm1: f64 = -m1;
-    var nup1: f64 = -up1;
-    assert(r32(nm1, 1) == _pv_bits(nup1), "a negative tie moves away from 0 when the decimal is larger");
-    assert(r32(big, 0 - 1) == _pv_bits(fmax) && r32(big, 0) == 0 - 1 && r32(big, 1) == 0 - 1,
-      "the overflow midpoint: f32::MAX just below it, ±∞ (refused) at and above");
-    assert(r32(e39, 0) == 0 - 1 && r32(fmax, 0) == _pv_bits(fmax), "past the range ±∞; f32::MAX itself");
-    var nz: f64 = -0.0;
-    assert(r32(nz, 0) == _pv_bits(nz), "−0 keeps its sign");
-    var p149: f64 = pow2(0 - 149);
-    assert(r32(s1, 1) == _pv_bits(p149) && r32(s1, 0) == 0 && r32(s1, 0 - 1) == 0, "2^-150: 2^-149 above, else 0");
-
-    assert(dcmp("1.000000059604644775390625", m1) == 0, "the midpoint's exact digits");
-    assert(dcmp("1.0000000596046448", m1) == 1 && dcmp("1.0000000596046447", m1) == 0 - 1,
-      "its shortest f64 digits lie above it, the next below");
-    assert(dcmp("1000000059604644775390625e-24", m1) == 0 && dcmp("100000005960464477539062.5E-23", m1) == 0,
-      "an integer mantissa and an exponent");
-    assert(dcmp("1.0000000596046447753906250000", m1) == 0 && dcmp("-1.000000059604644775390625", m1) == 0,
-      "trailing zeros, and the sign ignored");
-    var sbs = str_builder_new();
-    str_builder_add_cstr(sbs, "0.");
-    for (var zz = 0; zz < 45; zz = zz + 1) { str_builder_add_cstr(sbs, "0"); }
-    str_builder_add_cstr(sbs, "70064923216240853546186479164495806564013097093825");
-    str_builder_add_cstr(sbs, "788587853414194489554134293030074331909418106079101562500");
-    var ds1 = str_builder_build(sbs);
-    assert(_pv_dec_cmp(str_data(ds1), str_len(ds1), s1) == 0, "2^-150's 105 significant digits");
-    assert(dcmp("7.006492321624086e-46", s1) == 1 && dcmp("7.006492321624085e-46", s1) == 0 - 1, "and beside it");
-    assert(dcmp("16777217", 16777216.0) == 1 && dcmp("0.5", 0.5) == 0 && dcmp("5e-1", 0.5) == 0, "integers, halves");
-    var m25: f64 = 33554450.0;
-    assert(_pv_f32_is_tie(m25) == 1 && dcmp("33554450.0", m25) == 0 && dcmp("3355445e1", m25) == 0,
-      "a midpoint with a trailing zero (A scaled by 10^e)");
-    var m25b: f64 = 33554470.0;
-    var up25: f64 = 33554472.0;
-    var d70 = "33554470.0";
-    var e70 = _pv_dec_cmp(d70, strlen(d70), m25b);
-    assert(e70 == 0 && r32(m25b, e70) == _pv_bits(up25), "33554470: a tie whose even neighbour is above");
-    var b25a = dcmp("33554450.000000001", m25);
-    var b25b = dcmp("33554449.999999999", m25);
-    assert(b25a == 1 && b25b == 0 - 1 && dcmp("33554460", m25) == 1, "and beside it");
-    assert(dcmp("1e500", one) == 1 && dcmp("1e-500", one) == 0 - 1, "decided by order");
-    assert(dcmp("0", one) == 0 - 1 && dcmp("-0.0e7", one) == 0 - 1, "and zero below any nonzero");
-    var tiny: f64 = pow2(0 - 1074);
-    assert(dcmp("5e-324", tiny) == 1 && dcmp("4.9e-324", tiny) == 0 - 1, "the smallest subnormal");
-    # 900 zeros past the midpoint's digits, then a 1: past the kept 800, a nonzero digit still counts.
+    want_f32("1.000000059604644775390625", 0x3F800000, "1 + 2^-24, a tie: even");
+    want_f32("1.0000000596046448", 0x3F800001, "its shortest f64 digits, above it");
+    want_f32("1.0000000596046447", 0x3F800000, "and the next below");
+    want_f32("1.000000178813934326171875", 0x3F800002, "1 + 3·2^-24, a tie: even is up");
+    want_f32("1.0000001788139343", 0x3F800001, "and below it");
+    want_f32("-1.000000059604644775390625", 0xBF800000, "a negative tie");
+    want_f32("-1.0000000596046448", 0xBF800001, "and past it, away from 0");
+    want_f32("1000000059604644775390625e-24", 0x3F800000, "an integer mantissa and an exponent");
+    want_f32("100000005960464477539062.5E-23", 0x3F800000, "and a fraction");
+    want_f32("1000000059604644775390626e-24", 0x3F800001, "one unit above");
+    want_f32("1.0000000596046447753906250000", 0x3F800000, "trailing zeros");
+    want_f32("340282346638528859811704183484516925440", 0x7F7FFFFF, "f32::MAX");
+    want_f32("340282356779733661637539395458142568447", 0x7F7FFFFF, "just below the overflow midpoint: f32::MAX");
+    var sb0 = str_builder_new();
+    str_builder_add_cstr(sb0, "0.");
+    for (var z0 = 0; z0 < 45; z0 = z0 + 1) { str_builder_add_cstr(sb0, "0"); }
+    str_builder_add_cstr(sb0, "70064923216240853546186479164495806564013097093825");
+    str_builder_add_cstr(sb0, "788587853414194489554134293030074331909418106079101562500");
+    var ds0 = str_builder_build(sb0);
+    assert_eq(f32_of(str_data(ds0), str_len(ds0)), 0x00000000, "2^-150, a tie: 0, in all its digits");
+    want_f32("7.006492321624086e-46", 0x00000001, "above it: 2^-149");
+    want_f32("7.006492321624085e-46", 0x00000000, "below it: 0");
+    want_f32("2.1019476964872257e-45", 0x00000002, "past 3·2^-150: 2^-148");
+    want_f32("2.1019476964872256e-45", 0x00000001, "below it: 2^-149");
+    want_f32("5e-324", 0x00000000, "an f64 subnormal: 0");
+    want_f32("1e-500", 0x00000000, "below every float: 0");
+    want_f32("0", 0x00000000, "0");
+    want_f32("-0", 0x80000000, "−0, an integer");
+    want_f32("-0.0e7", 0x80000000, "−0");
+    want_f32("0.5", 0x3F000000, "0.5");
+    want_f32("5e-1", 0x3F000000, "5e-1");
+    want_f32("16777217", 0x4B800000, "2^24 + 1, a tie: even");
+    want_f32("16777219", 0x4B800002, "2^24 + 3, a tie: even is up");
+    want_f32("33554450.0", 0x4C000004, "a tie with a trailing zero");
+    want_f32("3355445e1", 0x4C000004, "the same, scaled");
+    want_f32("33554450.000000001", 0x4C000005, "above it");
+    want_f32("33554449.999999999", 0x4C000004, "below it");
+    want_f32("33554460", 0x4C000007, "an f32");
+    want_f32("33554470.0", 0x4C00000A, "a tie whose even neighbour is above");
+    want_f32("1152921573326323713", 0x5D800001, "2^60 + 2^36 + 1: up, once (its f64 is the tie)");
+    want_f32("1152921573326323712", 0x5D800000, "the tie itself");
+    want_f32("-1152921573326323713", 0xDD800001, "the negative mirror");
+    want_f32("9223372036854775807", 0x5F000000, "i64::MAX");
+    want_f32("-9223372036854775808", 0xDF000000, "i64::MIN");
+    want_f32("9223372586610589696", 0x5F000000, "2^63 + 2^39, a tie past i64::MAX: even");
+    want_f32("9223372586610589697", 0x5F000001, "one above it");
+    want_f32("18446744073709551615", 0x5F800000, "u64::MAX");
+    want_f32("36893488147419103233", 0x60000000, "2^65 + 1, past u64::MAX");
+    # 900 zeros past the midpoint's digits, then a 1.
     var sb = str_builder_new();
     str_builder_add_cstr(sb, "1.000000059604644775390625");
     for (var z = 0; z < 900; z = z + 1) { str_builder_add_cstr(sb, "0"); }
     var ld0 = str_builder_build(sb);
-    var n0 = str_len(ld0);
-    assert(_pv_dec_cmp(str_data(ld0), n0, m1) == 0, "900 trailing zeros: still the midpoint");
+    assert_eq(f32_of(str_data(ld0), str_len(ld0)), 0x3F800000, "900 trailing zeros: still the midpoint");
     str_builder_add_cstr(sb, "1");
     var ld1 = str_builder_build(sb);
-    assert(_pv_dec_cmp(str_data(ld1), str_len(ld1), m1) == 1, "then a 1 past the kept digits: above it");
+    assert_eq(f32_of(str_data(ld1), str_len(ld1)), 0x3F800001, "then a 1: above it");
 
-    var a60: f64 = pow2(60);
-    var a37: f64 = pow2(37);
-    var w60: f64 = a60 + a37;
-    var nw60: f64 = -w60;
-    var p63: f64 = pow2(63);
-    var np63: f64 = -p63;
-    assert(_pv_f32_of_int(1152921573326323713) == _pv_bits(w60), "2^60 + 2^36 + 1: up, once (its f64 is the tie)");
-    var i60 = _pv_f32_of_int(1152921573326323712);
-    var n60 = _pv_f32_of_int(0 - 1152921573326323713);
-    assert(i60 == _pv_bits(a60) && n60 == _pv_bits(nw60), "the tie itself to even; the negative mirror");
-    var imax = _pv_f32_of_int(9223372036854775807);
-    var imin = _pv_f32_of_int(0 - 9223372036854775807 - 1);
-    assert(imax == _pv_bits(p63) && imin == _pv_bits(np63), "i64::MAX and i64::MIN");
-    assert(_pv_f32_of_int(16777217) == _pv_bits(16777216.0) && _pv_f32_of_int(16777219) == _pv_bits(16777220.0),
-      "past 2^24, ties to even");
+    test_group("compute_f32_reads_refused");
+    want_f32("340282356779733661637539395458142568448", 0 - 1, "the overflow midpoint");
+    want_f32("1e39", 0 - 1, "past f32's range");
+    want_f32("1e500", 0 - 1, "past f64's");
+    want_f32("-1e39", 0 - 1, "and below -f32::MAX");
+    want_f32("null", 0 - 1, "null");
+    want_f32("true", 0 - 1, "a boolean");
+    want_f32("\"1.5\"", 0 - 1, "a string of digits");
+    want_f32("[1.5]", 0 - 1, "an array");
 
-    var doc = "{\"a\":\"x\\\"1,2\",\"b\":[3,-4.5e1,{\"9\":\"]9\"}],\"d\":7}";
-    var v = _pv_jr_parse(doc, strlen(doc));
-    assert(v != 0, "the document parses");
-    var arr = bayan_json_v_obj_get_by_cstr(v, "b");
-    var tp, tn = _pv_jr_num_text(bayan_json_v_arr_get(arr, 1));
-    assert(tn == 6 && memeq(tp, "-4.5e1", 6) == 1, "a number found past a string with an escaped quote and digits");
-    var dp, dn = _pv_jr_num_text(bayan_json_v_obj_get_by_cstr(v, "d"));
-    assert(dn == 1 && load8(dp) == 55, "and after a nested object whose key and value hold digits");
-    var np, nn = _pv_jr_num_text(arr);
-    assert(np == 0 && nn == 0, "an array is no number");
-
+    test_group("compute_f32_reads_in_a_document");
+    var up1: f64 = 1.00000011920928955078125;
+    var nup1: f64 = -up1;
+    var one: f64 = 1.0;
     var sp: PvSphKernelParams;
     var sbd = str_builder_new();
     str_builder_add_cstr(sbd, "{\"9e9\":\"1.0000000596046448\",\"smoothing_radius\":1.0000000596046448,");
@@ -834,16 +874,18 @@ fn test_hardening() {
     if (nn == 1) { n0 = load64(np); }
     assert(nn == 1 && n0 == 6.0, "a gradient inside f keeps the outer recording: 6 at 3 (10 before 2.0.1)");
     fl_free(np);
-    var before = alloc_used();
+    var kept = _pv_ad_tapes[0];
+    var kcap = AdTape_cap(kept);
     var bp, bn = PvKernelDerivatives_autodiff_gradient(&ad_bad, &z, 1);
     assert(bp == 0 && bn == 0, "a root that isn't a node is refused");
-    assert(alloc_used() - before < 1048576, "at once, without growing the tape (1.6 GB before 2.0.1)");
+    assert(_pv_ad_tapes[0] == kept && AdTape_cap(kept) == kcap, "at once, on the same tape (1.6 GB before 2.0.1)");
     return 0;
 }
 
 # Runs the ported compute tests.
 fn main() {
     alloc_init();
+    test_tape_memory();
     test_packing();
     test_regressions();
     test_cyrius();

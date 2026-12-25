@@ -19,6 +19,49 @@ work yet. They are recorded so the compiler, ganita and hisab can see where prav
 slow row is a finding to file, with its numbers, not a reason to change the port.
 
 
+## 2.1.0: Cyrius against 2.0.1
+
+2.0.1 built by cyrius 6.7.18 and 2.1.0 built by 6.7.24, each with its own stdlib. Both programs run at the same time on
+two cores of the same host, then swap cores: three such pairs, and each row is the best of its six runs. The machine was
+busy with other work, so the times compare with each other and not with the tables below, which are from a quieter one.
+- **Overall:** over 204 rows the median new/old ratio is 0.63, the quartiles 0.55 and 0.69, and the geometric mean 0.55.
+  No row is slower. The highest are the MAC steps on 64 × 64 and 32 × 32 cells, at 0.99 and 0.94.
+- **The compiler gives most of it.** A plain loop over f64s that uses nothing of pravash takes 0.6 of the time (1.8
+  against 2.9 s, the best of four each). cyrius 6.7.23 keeps float expressions in registers.
+- **The correctly rounded functions** are ganita's (ADR 0004), and whatever calls them gains with them: the Tait
+  equation, the sand column, `split_particle`, and the DST's sines on a grid's first step.
+- **The rows with large blocks** (`from_aos`, `to_aos`, `create_particle_block`) gain from cyrius's freelist, which
+  keeps the blocks it used to map and unmap each time.
+
+| Row | 2.0.1 | 2.1.0 | New / old |
+|---|---|---|---|
+| `math/atan2_cr` | 3,187 ns | 145 ns | 0.05× |
+| `math/powf_cr` | 1,640 ns | 173 ns | 0.11× |
+| `math/exp_cr` | 244 ns | 69 ns | 0.28× |
+| `math/sin_cr` | 349 ns | 118 ns | 0.34× |
+| `math/log10_cr` | 173 ns | 101 ns | 0.58× |
+| `math/hypot_cr` | 402 ns | 265 ns | 0.66× |
+| `math/ln_cr` | 124 ns | 83 ns | 0.67× |
+| `math/fmod` (ganita's; `_pv_fmod` before) | 50 ns | 32 ns | 0.64× |
+| `sph_c/split_particle_8` | 339 µs | 2.4 µs | 0.01× |
+| `mpm_c/sand_80` | 960 µs | 160 µs | 0.17× |
+| `grid_step/15x15` | 1.78 ms | 0.26 ms | 0.14× |
+| `grid_step/63x63` | 19.8 ms | 9.0 ms | 0.45× |
+| `solver_step/256_particles` | 1.15 ms | 0.68 ms | 0.59× |
+| `create_particle_block/1000_particles` | 179 µs | 51 µs | 0.29× |
+| `soa/from_aos_1000` | 414 µs | 63 µs | 0.15× |
+| `sph_b/neighbor_build_2d_1000` | 1.95 ms | 1.26 ms | 0.65× |
+| `shallow_step/128x128` | 8.38 ms | 5.05 ms | 0.60× |
+| `json/config_write` | 20.3 µs | 6.3 µs | 0.31× |
+| `json/config_read` | 18.1 µs | 11.3 µs | 0.62× |
+| `debug_d/f64_mix` | 79.5 µs | 30.6 µs | 0.38× |
+| `debug_d/grid_8x8` | 3.28 ms | 1.13 ms | 0.34× |
+
+**A shallow-water step in which a cell is asked for more water than it holds** (ADR 0002 #31) computes the continuity
+twice, once to find the limits and once with them. No row above does that. On 128 × 128 cells of 2 m with Manning's
+friction, a 60 mm sheet that drains down a 5 % slope takes 17.7 ms a step, and the same sheet at rest on level ground
+14.3 ms. In 2.0.1 the two take 25.9 and 23.5 ms (the best of six runs of 300 steps, alternating).
+
 ## 2.0.1 hardening: Cyrius against 2.0.0 (2026-11-13)
 
 Two rounds of `cyrius bench`, pinned to core 15 and interleaved with a worktree of 2.0.0. Times are the median of
@@ -324,7 +367,7 @@ serde_json 1.0.154 with the generator's `float_roundtrip` parse. One pinned, int
     non-aborting `_a` path that ADR 0002 #8 requires.
   - **Reading** builds bayan's value tree on a reset arena, then looks each field up by name.
   - Neither is on a step path. A faster writer would batch tokens into a local buffer; that waits for a consumer
-    that needs it.
+    that needs it. (Since 2.1.0 the floats are the stdlib's `fmt_float_serde`: the 2.1.0 section above.)
 
 ## M2: shallow water (2026-11-11)
 
@@ -384,7 +427,7 @@ same inputs: diffuse's spike, max_speed's sin / cos fields, and the steps' four-
 | `grid_step_periodic/15x15` | 70.6 µs | 284 µs | 4.0× |
 | `grid_step_periodic/30x30` | 377 µs | 1.27 ms | 3.4× |
 | `grid_step_periodic/63x63` | 2.07 ms | 5.68 ms | 2.7× |
-| `math/fmod` (x in [−200, 200), y in [4, 64)) | 7.26 ns (glibc) | 20 ns (`_pv_fmod`, L14) | 2.8× |
+| `math/fmod` (x in [−200, 200), y in [4, 64)) | 7.26 ns (glibc) | 20 ns (`_pv_fmod`, L14; ganita's since 2.1.0) | 2.8× |
 
 **The A/B behind the max_speed rows** (pinned, interleaved, two runs each, on the grid-only bench): the fold's
 NaN-ignoring max written out as `if (q >= m || m != m) m = q`, instead of a `_pv_max` call, took 8.54–8.58 µs →
@@ -1113,4 +1156,4 @@ Rust's criterion suite has no Debug bench, so these are against a twin on the fr
   indentation, on both sides, so the ratio falls to 3.8×.
 - **A grid is ≈ 650 floats**, and runs 32× Rust's time, between the two.
 - **Not on the step path.** The ratio is a finding: the stdlib printer requested in ledger L16 (Ryu or Schubfach)
-  would replace `src/fmtf.cyr`.
+  would replace `src/fmtf.cyr`. It has since 2.1.0 (the 2.1.0 section above).

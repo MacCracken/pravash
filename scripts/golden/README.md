@@ -12,7 +12,7 @@ is the corpus, the tools that check it, and the rows they derive:
 
 ```sh
 python3 -I -B scripts/golden/validate.py .           # recompute every row; exit 1 on any difference
-python3 -I -B scripts/golden/validate.py . --write   # rewrite the correctly rounded rows, the f64-key rows and the cr tables
+python3 -I -B scripts/golden/validate.py . --write   # rewrite the derived rows (.cr.tsv, .d3.tsv, .d30.tsv)
 python3 -I -B scripts/golden/probe_tables.py .       # compile every generated value, compare its bits
 python3 -I -B scripts/golden/cr_sweep.py .           # 209,062 random inputs of the correctly rounded math vs MPFR
 ```
@@ -25,7 +25,8 @@ files. This README records what is specific to pravash.
 ## Rules
 
 - **A row is never patched in a `.tsv`.** The port's own answers live in the derived files: the `.cr.tsv` rows
-  (ADR 0004) and the `.d3.tsv` rows (ADR 0002 #2), which `validate.py --write` writes. A recorded value found wrong
+  (ADR 0004), the `.d3.tsv` rows (ADR 0002 #2) and the `.d30.tsv` rows (ADR 0002 #30 and #31), which `validate.py
+  --write` writes. A recorded value found wrong
   in Rust is fixed as Rust 1.3.x and recorded again, from the generator and `rust-old/` at the tag 2.0.0.
 - **The recording was deterministic.** Two runs gave byte-identical files. The grids used only + − × ÷, `floor`,
   decimal parsing, bit construction and seeded xorshift. They never used a transcendental std method, a timestamp or
@@ -52,7 +53,7 @@ fn <TAB> class <TAB> inputs <TAB> outputs <TAB> note
 ```
 
 - **Header:** `# pravash golden corpus, format 1: <module>`; `# recorded: <source>; libm: <platform>. …`; the
-  frozen note (in a `.cr.tsv` or `.d3.tsv`, its regenerate command); the column legend; `# rows: <n>`.
+  frozen note (in a derived file, its regenerate command); the column legend; `# rows: <n>`.
 - **Tokens** (space-separated; `-` when a list is empty):
   - `f:<16 hex>`: an f64 as its bit pattern, lowercase;
   - `i:<decimal>`: an integer, or a boolean as 0 / 1. A 64-bit word ≥ 2⁶³ (`as usize` of a huge value) reads
@@ -90,7 +91,7 @@ fn <TAB> inputs <TAB> corrected outputs <TAB> note
 `tests/golden/<module>.d3.tsv` holds the rows whose outputs change on f64 neighbour keys, the D3 switch of M5 part e:
 every `sph::cell_key` row of `math`, and the `SphSolver::neighbor_lists` and solver step rows of `sph` whose
 lists change. Rust 1.3.0 hashes f32 positions (hisab 1.4.0); the port keys f64 positions by floor(x · fl(1/h)) as i64,
-hisab 3.4.1's cell, and lists the cells at a particle's key ± 1 per axis. `validate.py --write` writes the file from
+hisab 3.x's cell, and lists the cells at a particle's key ± 1 per axis. `validate.py --write` writes the file from
 its own transcription of that grid (`nb_build64`: a dict of cells and integer offsets, where the port sorts runs and
 searches them), with 1.3.0's operations otherwise unchanged. The format is the `.cr.tsv` one:
 
@@ -105,15 +106,19 @@ searches them), with 1.3.0's operations otherwise unchanged. The format is the `
   definition: a dict of cells, and the block's occupied keys in sorted order.
 - **A module the switch doesn't change** has no `.d3.tsv`.
 
-The same `--write` writes the tables of the correctly rounded primitives:
-- `src/crmath_data.cyr`, by `crtables.py`, a copy of impetus's: π and ln 2 come from exact integer series, and are
-  checked against MPFR to 2,048 bits;
-- `src/crlog_data.cyr`, by `lntables.py`, the ln part of kimiya's `mathx_tables.py`: MPFR values, with the error
-  analysis's properties asserted.
+## The shallow-water rows (ADR 0002 #30 and #31)
+
+`tests/golden/shallow.d30.tsv` holds the rows of `shallow.tsv` that two repairs of 2.1.0 change: `is_breaking` and
+`step` rows where only the surface is steeper than the breaking threshold (#30), and `step` rows in which a cell is
+asked for more water than it holds or water flows onto a cell whose surface lies below its ground (#31).
+`validate.py --write` writes it from its transcription of 1.3.0's step with the two rules switched on (`SW_FRONT`,
+`SW_DRAIN`); with them off, the same code reproduces every recorded row. The format and the key are the `.d3.tsv` ones,
+a pass is *accepted (ADR 2)*, and the note says which of the two moves the row, then gives the start of 1.3.0's own
+outputs.
 
 ## validate.py
 
-Standard library plus MPFR (for the correctly rounded rows and the tables), through ctypes. It never runs
+Standard library plus MPFR (for the correctly rounded rows), through ctypes. It never runs
 Rust:
 - it parses every file (header, row count, five fields, classes, tokens) and checks that `modules.txt` lists
   exactly the files present;
@@ -160,8 +165,9 @@ Rust:
   derivative's pow comes from MPFR for the correctly rounded rows too, and changes no row, so there is no `compute.cr.tsv`;
 - it recomputes every `ai` row (M7 part b): the defaults, serde's derive reads of the two configs (Python's json, a lone
   surrogate refused as serde_json refuses it), serde_json's string escaping, and Rust's `Debug` in both shapes, with
-  `<str as Debug>`'s `\u{…}` set from `src/str_debug_data.cyr`. That table is itself checked against the stdlib's
-  Unicode 17.0.0 categories (`lib/unicode/_categories_data.cyr`), apart from Rust: every code point Rust's printable
+  `<str as Debug>`'s `\u{…}` set from `src/str_debug_data.cyr`. That table is itself checked against the general
+  categories of Unicode 17.0.0, rustc 1.99.1's version (`unicode-17-categories.txt`, taken from cyrius 6.7.18's stdlib
+  and frozen, because later releases carry Unicode 18), apart from Rust: every code point Rust's printable
   rule escapes and every Mn and Me must be in it, and the rest must be Mc or Lo (Other_Grapheme_Extend);
 - it recomputes every `logging` filter row through its own transcription of tracing-subscriber 0.3.23's `EnvFilter`
   (the directive state machine, quirks kept, the longest-prefix match, the lenient default), and checks each trace
@@ -169,10 +175,7 @@ Rust:
   under its module's target with its fields (M7 part b);
 - it recomputes every glibc class-C row by calling the same glibc functions through ctypes;
 - it proves every `cbrt` row correctly rounded, with exact rationals;
-- it recomputes the correctly rounded rows, the f64-key rows and the two table files, and fails if any differs from what
-  is committed;
-- it checks crmath's π and ln 2 against MPFR, every table's head against MPFR's correctly rounded value, and the ln
-  tables' ln 2 and 1/ln 10 against integer series MPFR doesn't share.
+- it recomputes the derived rows, and fails if any differs from what is committed.
 
 A tampered row fails it.
 

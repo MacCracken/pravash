@@ -23,7 +23,7 @@ fn drag_force(fluid_density: f64, velocity: f64, drag_coefficient: f64, cross_se
 # 1 when x is finite and above 0.
 #must_use
 fn _pv_positive(x: f64): i64 {
-    if (_pv_is_finite(x) == 1 && x > 0.0) { return 1; }
+    if (f64_is_finite(x) == 1 && x > 0.0) { return 1; }
     return 0;
 }
 
@@ -32,7 +32,7 @@ fn _pv_positive(x: f64): i64 {
 # `var t, v = terminal_velocity(..); var vt: f64 = v;`. Mirrors `terminal_velocity`.
 #must_use
 fn terminal_velocity(mass: f64, gravity: f64, fluid_density: f64, drag_coefficient: f64, area: f64): Result {
-    if (_pv_is_finite(gravity) == 0 || _pv_is_finite(mass) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (f64_is_finite(gravity) == 0 || f64_is_finite(mass) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
     if (_pv_positive(fluid_density) == 0 || _pv_positive(drag_coefficient) == 0 || _pv_positive(area) == 0) {
         return Err(PV_ERR_INVALID_PARAMETER);
     }
@@ -48,10 +48,10 @@ fn terminal_velocity(mass: f64, gravity: f64, fluid_density: f64, drag_coefficie
 # order). Mirrors `reynolds_number`.
 #must_use
 fn reynolds_number(fluid_density: f64, velocity: f64, length: f64, viscosity: f64): Result {
-    if (_pv_is_finite(viscosity) == 0 || viscosity <= 0.0) { return Err(PV_ERR_INVALID_VISCOSITY); }
-    if (_pv_is_finite(fluid_density) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
-    if (_pv_is_finite(velocity) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
-    if (_pv_is_finite(length) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (f64_is_finite(viscosity) == 0 || viscosity <= 0.0) { return Err(PV_ERR_INVALID_VISCOSITY); }
+    if (f64_is_finite(fluid_density) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (f64_is_finite(velocity) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (f64_is_finite(length) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
     if (fluid_density < 0.0 || length < 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
     var av: f64 = f64_abs(velocity);
     var r: f64 = ((fluid_density * av) * length) / viscosity;

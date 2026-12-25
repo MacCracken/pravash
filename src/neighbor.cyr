@@ -1,6 +1,7 @@
 # neighbor.cyr — the SPH neighbour grid (M4 part b, switched to f64 keys in M5 part e): the cells of hisab's
 # `SpatialHash` as `SphSolver` uses it, on sorted arrays, and the solver's neighbour lists in `build_neighbors`' order.
-# Also the stable merge sort the grid and `sort_by_zorder` share.
+# The grid and `sort_by_zorder` sort an index array with the stdlib's stable `sort_stable_words`: from index order, the
+# result is sorted on (key, index), a total order (ADR 0002 #3).
 #
 # hisab keeps a `HashMap` of cells: each cell's indices in insertion order, which is index order, since the solver
 # inserts particle i at step i. Sorting the points on (cell key, index) gives every cell as one run in that same
@@ -9,7 +10,7 @@
 # list row's three cells (one z and y, three consecutive x) sit together: one binary search finds the first, and a
 # short scan the others. The order of the cells never shows in the lists, which follow (dz, dy, dx).
 #
-# The keys are f64 (port plan D3, ADR 0002 #2): floor(x · fl(1/h)) as a saturating i64 per axis, hisab 3.4.1's
+# The keys are f64 (port plan D3, ADR 0002 #2): floor(x · fl(1/h)) as a saturating i64 per axis, hisab's
 # `_sh_cell_coord`, and a particle's lists are the 27 cells at its own key ± 1 on each axis, in integers. Rust 1.3.0
 # keys f32 positions (hisab 1.4.0) and finds each neighbour cell by re-keying an f32 probe point at its centre, which
 # at |x| ≈ 10⁶ lands in another cell for 89% of the points (port-parity §4.4) and can list a cell twice. The rows the
@@ -19,75 +20,21 @@
 # for the hisab `SpatialHash` that `drag_from_particles_indexed` queries (ADR 0002 #23). Its extra column orders the
 # cells by x, then y, then z, the order Rust's `query_radius` visits a block of cells in (`_pv_nb_block`).
 #
-# UPSTREAM(L4): hisab:docs/development/issues/2026-11-11-spatial-hash-per-step-rebuild-allocates.md
-#   replace `PvNeighborGrid` with hisab's `spatial_hash_*` once its query writes into caller storage (its f64 cells
-#   are these keys); parity: the `SphSolver::neighbor_lists` rows of tests/golden/sph.tsv and sph.d3.tsv (class A),
-#   and the `drag_from_particles_indexed` rows of tests/golden/coupling.tsv and coupling.d3.tsv (class B).
-# UPSTREAM(L9): cyrius:docs/development/issues/2026-11-11-no-stable-sort.md
-#   replace `_pv_msort` with the stdlib's stable sort once it ships; parity: the neighbour lists and the
-#   `sort_by_zorder` rows (class A).
-
-# ── the stable merge sort ───────────────────────────────────────────────────────────
-
-# Sorts the n words at idx stably by cmp(ctx, a, b) (negative, 0 or positive, as a before, tied with or after b),
-# with tmp holding n words of scratch: a bottom-up merge sort, which keeps tied words in their input order. With idx
-# starting in index order, the result is sorted on (key, index), a total order (ADR 0002 #3).
-fn _pv_msort(idx, n, tmp, cmp, ctx) {
-    var src = idx;
-    var dst = tmp;
-    var width = 1;
-    while (width < n) {
-        for (var lo = 0; lo < n; lo = lo + 2 * width) {
-            var mid = lo + width;
-            if (mid > n) { mid = n; }
-            var hi = lo + 2 * width;
-            if (hi > n) { hi = n; }
-            var a = lo;
-            var b = mid;
-            var k = lo;
-            while (a < mid && b < hi) {
-                var wa = load64(src + a * 8);
-                var wb = load64(src + b * 8);
-                if (fncall3(cmp, ctx, wa, wb) <= 0) {
-                    store64(dst + k * 8, wa);
-                    a = a + 1;
-                } else {
-                    store64(dst + k * 8, wb);
-                    b = b + 1;
-                }
-                k = k + 1;
-            }
-            while (a < mid) {
-                store64(dst + k * 8, load64(src + a * 8));
-                a = a + 1;
-                k = k + 1;
-            }
-            while (b < hi) {
-                store64(dst + k * 8, load64(src + b * 8));
-                b = b + 1;
-                k = k + 1;
-            }
-        }
-        var t = src;
-        src = dst;
-        dst = t;
-        width = width * 2;
-    }
-    if (src != idx) {
-        for (var i = 0; i < n; i = i + 1) { store64(idx + i * 8, load64(src + i * 8)); }
-    }
-    return 0;
-}
+# UPSTREAM(L4): hisab:docs/development/issues/archived/2026-11-11-spatial-hash-per-step-rebuild-allocates.md
+#   hisab 3.4.2's queries write into caller storage (`spatial_hash_query_cell_into`), and its f64 cells are these keys.
+#   Replacing `PvNeighborGrid` with them needs hisab in production scope (port plan §8); parity: the
+#   `SphSolver::neighbor_lists` rows of tests/golden/sph.tsv and sph.d3.tsv (class A), and the
+#   `drag_from_particles_indexed` rows of tests/golden/coupling.tsv and coupling.d3.tsv (class B).
 
 # ── the f64 cell key ────────────────────────────────────────────────────────────────
 
-# floor(x · inv) as a saturating i64 (NaN 0): one axis of a cell key, inv the grid's fl(1/cell). Mirrors hisab 3.4.1
+# floor(x · inv) as a saturating i64 (NaN 0): one axis of a cell key, inv the grid's fl(1/cell). Mirrors hisab's
 # `_sh_cell_coord` (ADR 0002 #2).
 #must_use
 fn _pv_nb_key(x: f64, inv: f64): i64 {
     var prod: f64 = x * inv;
     var fl: f64 = f64_floor(prod);
-    return _pv_as_i64(fl);
+    return f64_to_i64_sat(fl);
 }
 
 # The cell key of position p (one axis) at smoothing radius h: floor(p · fl(1/h)) as i64. The f64 form of Rust 1.3.0
@@ -245,7 +192,7 @@ fn _pv_nb_cells(g: *PvNeighborGrid, ps: *PvFluidParticle, n, h: f64): i64 {
         store64(keys + i * 24 + 16, _pv_nb_key(p.position.z, inv));
         store64(order + i * 8, i);
     }
-    _pv_msort(order, n, ctmp.data, &_pv_nb_cmp, keys);
+    sort_stable_words(order, n, ctmp.data, &_pv_nb_cmp, keys);
     # The cells: each run of equal keys in sorted order, its start and its key.
     var cst = ccs.data;
     var ck = cck.data;
@@ -380,7 +327,7 @@ fn _pv_nb_xlower(ck, xo, lo, hi, kx, ky, kz): i64 {
 # Rebuilds *g from the n particles at ps at `cell_size`, the cells only: the Cyrius form of a hisab `SpatialHash` of
 # that cell size into which particle i's position is inserted with index i, for i in 0..n, the way
 # `drag_from_particles_indexed` asks its caller to build one (ADR 0002 #23). The keys are f64, floor(x · fl(1/cell))
-# as a saturating i64 per axis (NaN 0), hisab 3.4.1's (ADR 0002 #2), and so is the rule for the cell size: finite
+# as a saturating i64 per axis (NaN 0), hisab's (ADR 0002 #2), and so is the rule for the cell size: finite
 # and > 0 with 1/cell finite, as `spatial_hash_new` takes it (Rust's f32 hash refuses only cell ≤ 0). The grid then
 # has no neighbour lists. Ok(0); Err(PV_ERR_INVALID_PARAMETER) for any other cell size or n < 0, and
 # Err(PV_ERR_OUT_OF_MEMORY) when a column can't grow; either way *g is then empty, its columns kept.
@@ -396,7 +343,7 @@ fn PvNeighborGrid_build(g: *PvNeighborGrid, ps: *PvFluidParticle, n, cell_size: 
     g.cells = 0;
     var one: f64 = 1.0;
     var inv: f64 = one / cell_size;
-    if (n < 0 || _pv_is_positive(cell_size) == 0 || _pv_is_finite(inv) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (n < 0 || _pv_is_positive(cell_size) == 0 || f64_is_finite(inv) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
     if (_pv_nb_cells(g, ps, n, cell_size) == 0) { return Err(PV_ERR_OUT_OF_MEMORY); }
     var cells = g.cells;
     if (cxo.resize(cells, 0) == 0) {
@@ -406,7 +353,7 @@ fn PvNeighborGrid_build(g: *PvNeighborGrid, ps: *PvFluidParticle, n, cell_size: 
     }
     var xo = cxo.data;
     for (var c = 0; c < cells; c = c + 1) { store64(xo + c * 8, c); }
-    _pv_msort(xo, cells, g.tmp.data, &_pv_nb_xcmp, g.ckeys.data);
+    sort_stable_words(xo, cells, g.tmp.data, &_pv_nb_xcmp, g.ckeys.data);
     return Ok(0);
 }
 
@@ -492,8 +439,8 @@ fn _pv_morton_2d(x: f64, y: f64, inv_cell: f64): i64 {
     var ay: f64 = y * inv_cell;
     var mx: f64 = _pv_max(ax, zero);
     var my: f64 = _pv_max(ay, zero);
-    var ix = _pv_as_u32(mx);
-    var iy = _pv_as_u32(my);
+    var ix = f64_to_u32_sat(mx);
+    var iy = f64_to_u32_sat(my);
     return _pv_spread_bits(ix) | (_pv_spread_bits(iy) << 1);
 }
 
@@ -535,7 +482,7 @@ fn sort_by_zorder(ps: *PvFluidParticle, n, cell_size: f64): i64 {
         store64(keys + j * 8, _pv_morton_2d(dx, dy, inv));
         store64(order + j * 8, j);
     }
-    _pv_msort(order, n, tmp, &_pv_zorder_cmp, keys);
+    sort_stable_words(order, n, tmp, &_pv_zorder_cmp, keys);
     # Slot k takes the particle at order[k]: follow each cycle from its first slot, marking each slot done (order[k]
     # = k) as it's filled.
     var held: PvFluidParticle;

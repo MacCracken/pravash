@@ -5,8 +5,9 @@
 
 ## Version
 
-**2.0.1** (`VERSION`), the hardening release, ready to tag (2026-11-13): CLAUDE.md's P(-1) pass on the Cyrius code,
-and Rust's departure from the tree. 2.0.0, the Cyrius library, was released 2026-11-13 (tag `2.0.0`, commit
+**2.1.0** (`VERSION`), ready to tag (2026-12-24): cyrius 6.7.24, seven stand-ins converted to the stdlib, ganita and
+bayan, two repairs of the shallow-water step, and serde_json's JSON text. 2.0.1, the hardening release (CLAUDE.md's
+P(-1) pass), was released 2026-11-13. 2.0.0, the Cyrius library, was released 2026-11-13 (tag `2.0.0`, commit
 `0f2b054`). `cyrius.cyml` reads the version through `version = "${file:VERSION}"`, and the release workflow checks
 both against the tag and publishes the CHANGELOG's section.
 
@@ -32,10 +33,12 @@ Plan of record: [`pravash-port-plan.md`](pravash-port-plan.md).
 
 ## Toolchain
 
-- **Cyrius pin**: 6.7.18 (`cyrius.cyml` `[package].cyrius`)
-- **hisab**: 3.4.1 (Cyrius), commit `d6703c5`, `scope = "test"`: the bundle calls none, and its one caller, `src/compute_ad.cyr`, stays outside `[lib]` (ADR 0002 #26). It also declares a sakshi package, so `cyrius deps` warns that it refuses to overwrite the stdlib leaf; the two copies are byte-identical
-- **sakshi**: 2.5.10, a stdlib leaf since M7 part b (pravash's tracing)
-- **ganita**: 1.2.15, bundled in the 6.7.18 stdlib
+- **Cyrius pin**: 6.7.24 (`cyrius.cyml` `[package].cyrius`). A consumer needs 6.7.23 or later (`float_text`).
+- **hisab**: 3.6.0 (Cyrius), `scope = "test"`: the bundle calls none, and its one caller, `src/compute_ad.cyr`, stays
+  outside `[lib]` (ADR 0002 #26)
+- **sakshi**: 2.7.1, a stdlib leaf since M7 part b (pravash's tracing)
+- **ganita**: 1.5.1, bundled in the 6.7.24 stdlib (the correctly rounded functions, `cbrt`, `fmod`)
+- **bayan**: 1.11.7, bundled in the 6.7.24 stdlib (the JSON value tree)
 - **Rust 1.3.0** (the tag `1.3.0`; not in the tree): the corpus was recorded on rustc 1.99.1, hisab 1.4.0, glam
   0.29.3 and glibc 2.44, and is frozen at 2.0.0.
 
@@ -43,15 +46,14 @@ Plan of record: [`pravash-port-plan.md`](pravash-port-plan.md).
 
 - **Rust 1.3.0** (the tag `1.3.0`): 6,882 library code lines in `src/` (16 modules, 193 `pub fn`s) plus the dump
   hooks (its `oracle` feature).
-- **Cyrius**: `[lib]` = `src/error.cyr`, `src/constants.cyr` (generated), `src/crmath_data.cyr` (generated),
-  `src/constants_private.cyr` (generated), `src/crmath.cyr`, `src/crlog_data.cyr` (generated), `src/crlog.cyr`,
+- **Cyrius**: `[lib]` = `src/error.cyr`, `src/constants.cyr` (generated), `src/constants_private.cyr` (generated),
   `src/mathx.cyr`, `src/logging.cyr`, `src/vec3.cyr`,
   `src/column.cyr`, `src/common.cyr`, `src/buoyancy.cyr`, `src/vortex.cyr`, `src/bridge.cyr`, `src/shallow.cyr`,
   `src/par.cyr`,
   `src/grid_solve.cyr`, `src/grid.cyr`, `src/mac_grid.cyr`, `src/k_epsilon.cyr`, `src/vof.cyr`, `src/phase_field.cyr`,
   `src/sph_kernels.cyr`, `src/neighbor.cyr`, `src/sph_fns.cyr`, `src/sph.cyr`, `src/sph_pcisph.cyr`,
   `src/sph_dfsph.cyr`, `src/sph_multiphase.cyr`, `src/coupling.cyr`, `src/flip.cyr`, `src/mpm.cyr`, `src/compute.cyr`,
-  `src/str_debug_data.cyr` (generated), `src/ai.cyr`, `src/json.cyr`, `src/fmtf.cyr` and `src/debug.cyr`, bundled as
+  `src/str_debug_data.cyr` (generated), `src/ai.cyr`, `src/json.cyr` and `src/debug.cyr`, bundled as
   `dist/pravash.cyr`; `src/compute_ad.cyr` outside the bundle (a consumer includes it
   and declares hisab); the scaffold's `src/main.cyr` stub.
 
@@ -60,38 +62,45 @@ Plan of record: [`pravash-port-plan.md`](pravash-port-plan.md).
 - **Rust 1.3.0** (the tag `1.3.0`): 351 unit, 33 integration,
   14 dump-hook, 7 doc tests `ignore`d.
 - **Cyrius**:
-  - `tests/parity.tcyr` replays the corpus: 18 modules, 0 failing; 67,276 ok, 728 accepted (ADR 4: 131 against the
-    correctly rounded rows, ADR 2: 597 against the f64-key rows), 0 failed, 0 measured, 3 pending (three JSON rows on
-    bayan's policies). Every `FluidGrid::step` row (376) and every `SphSolver` step row (147) also runs at 2, 3, 4
-    and 8 threads, 0 differing from one. Bits are identical on x86_64 ELF, x86_64 PE and aarch64.
-  - `tests/crmath.tcyr`: 85 checks in 18 groups.
+  - `tests/parity.tcyr` replays the corpus: 18 modules, 0 failing; 67,270 ok, 737 accepted (ADR 4: 131 against the
+    correctly rounded rows; ADR 2: 597 against the f64-key rows and 9 against the repaired shallow-water step's),
+    0 failed, 0 measured, 0 pending. Every `FluidGrid::step` row (376) and every `SphSolver` step row (147) also runs at
+    2, 3, 4 and 8 threads, 0 differing from one. 593 of the 704 documents it reads are written back byte for byte, as
+    recorded; the other 111 were written by hand in another form. The same on x86_64 PE (wine) and aarch64 (qemu).
+    Which rows have other bits than in 2.0.1, and the digests that compare the targets: port-parity §33.
+  - `tests/crmath.tcyr` (117 checks): the correctly rounded functions beyond the corpus.
   - The ported Rust tests:
     - `tests/common.tcyr`: all 49 of `common.rs`, the SoA clone (M8 part c), and the Debug of kinds outside their
-      enums and of a builder that holds text (M8 part d): 128 checks;
-    - `tests/error.tcyr`: the 6 (17 checks);
-    - `tests/buoyancy.tcyr` (16), `vortex.tcyr` (12), `bridge.tcyr` (17);
-    - `tests/shallow.tcyr`: all 44 of `shallow.rs` (155 checks);
-    - `tests/grid.tcyr`: all 49 of `grid.rs`, and two Cyrius-only groups (the layouts, the DST plans): 218 checks;
-    - `tests/vof.tcyr`: all 8 of `vof.rs` (27 checks); `tests/phase_field.tcyr`: all 11 of `phase_field.rs`
+      enums and of a builder that holds text (M8 part d), the standard gravity: 155 checks;
+    - `tests/error.tcyr`: the 6 (19 checks);
+    - `tests/buoyancy.tcyr` (23), `vortex.tcyr` (13), `bridge.tcyr` (18);
+    - `tests/shallow.tcyr`: all 44 of `shallow.rs`, and Cyrius-only groups (2.0.1's inconsistent sizes; 2.1.0's steep
+      beds, draining slopes and dry cells below their ground, against Manning's formula and the volume): 265 checks;
+    - `tests/grid.tcyr`: all 49 of `grid.rs`, and two Cyrius-only groups (the layouts, the DST plans): 221 checks;
+    - `tests/vof.tcyr`: all 8 of `vof.rs` (29 checks); `tests/phase_field.tcyr`: all 11 of `phase_field.rs`
       (38 checks);
-    - `tests/par.tcyr` (Cyrius-only): the worker pool, the grid's thread count and the solver's (50 checks);
+    - `tests/par.tcyr` (Cyrius-only): the worker pool, the grid's thread count and the solver's, and that a
+      stopped pool leaves nothing on the heap (59 checks);
     - `tests/sph.tcyr`: all 79 of `sph.rs`, and ten Cyrius-only groups (the merge sort, the lists against a
       brute-force search, at 10⁶ and 10¹², and at saturated keys, the grid's and the solver's layouts, part c's
       no-panic paths, `reset_integrator`, the multiphase config's clone), and Rust's two `ignore`d doc examples, run
-      (M8 part a): 202 checks;
+      (M8 part a): 212 checks;
     - `tests/coupling.tcyr`: all 33 of `coupling.rs`, and nine Cyrius-only groups (the layouts, the grid's
       cell-size rule, the block walk, the indexed drag against the brute force at 10⁶ and 10¹², the level set's
-      refusals, the FLIP solver's construction, APIC resizing, divergence path and flat heap): 106 checks;
+      refusals, the FLIP solver's construction, APIC resizing, divergence path and flat heap): 108 checks;
     - `tests/mpm.tcyr`: all 13 of `mpm.rs`, and four Cyrius-only groups (the layouts, the refusals with nothing
-      changed, the det(F) clamp, the flat heap): 42 checks;
-    - `tests/compute.tcyr`: all 11 of `compute.rs`, and seven Cyrius-only groups (the layouts, f32 rounding, the op
+      changed, the det(F) clamp, the flat heap): 44 checks;
+    - `tests/compute.tcyr`: all 11 of `compute.rs`, and Cyrius-only groups (the layouts, f32 rounding, the op
       names, a backend through `dyn`, autodiff against analytical gradients and on a growing tape, finite differences,
-      the L15 f32 reads, the two clones), and Rust's four `ignore`d doc examples, run (M8 part a): 109 checks;
+      the f32 reads, the two clones, the tapes' memory), and Rust's four `ignore`d doc examples, run (M8 part a): 152
+      checks;
     - `tests/ai.tcyr`: both of `ai.rs`, and Cyrius-only groups (the layouts, ownership, the escape table's edges,
       every malformed UTF-8 form, both Debug shapes, the JSON text checks, the two clones): 56 checks;
     - `tests/logging.tcyr`: the 1 of `logging.rs`, and Cyrius-only groups (the span and event texts through a sakshi
       hook, the level gates, a full 16-deep stack, the parser's corners, the trace file), and Rust's `ignore`d doc
-      example of `init_profiling`, run (M8 part a): 49 checks (the two `chdir` asserts went at M8 part e);
+      example of `init_profiling`, run (M8 part a): 81 checks (78 on PE, which has no `chdir`);
+    - `tests/json.tcyr` (Cyrius-only, 2.1.0): the decode memory, serde_json's number and repeated-field rules, and the
+      Allocator a writer grows its builder on: 66 checks;
     - `tests/integration.tcyr`: all 33 of Rust 1.3.0's `tests/integration.rs` (79 checks).
   - **The surface** (the 2.0.0 record, M8 part c; its diff tool read `rust-old/` and left with it): error, common, buoyancy, vortex, bridge, shallow,
     grid, vof, phase_field, sph, coupling, mpm, compute, ai and logging. 625 items ok, 0 missing, 0 pending: the
@@ -103,26 +112,29 @@ Plan of record: [`pravash-port-plan.md`](pravash-port-plan.md).
   - **The Rust-test ledger** ([`rust-test-ledger.md`](rust-test-ledger.md), M8 part a; the 2.0.0 record): all 405 Rust
     tests accounted for. 391 are ported to same-named groups (351 unit, 33 integration, and the 7 `ignore`d doc
     tests written against the API and run). The 14 dump-hook tests are n/a.
-  - `tests/pravash.fcyr` (M8 part e, `cyrius fuzz`, in CI): the 22 JSON readers on 13,200 mutated documents (1,582
-    accepted, each written and read back to the same text, each small solver stepped) and the `PRAVASH_LOG` parser on
-    40,000 strings; no invariant broken. The scaffold's `tests/pravash.tcyr` smoke test is gone.
-  - Every suite passes on x86_64 ELF, x86_64 PE and aarch64: 1,499 checks on each since 2.0.1 (1,437 at 2.0.0). The
-    62 new ones are 2.0.1's hardening groups (the overflow guards, the pool, the solver loops, the dropped solvers,
-    the autodiff tapes, the JSON contracts, the trace writer).
-  - `scripts/golden/cr_sweep.py` (2.0.1, local): 209,062 random inputs of the eight correctly rounded functions
+  - `tests/pravash.fcyr` (M8 part e, `cyrius fuzz`, in CI): the 22 JSON readers on 13,200 mutated documents (2,102
+    accepted, 1,582 before 2.1.0; each written and read back to the same text, each small solver stepped) and the
+    `PRAVASH_LOG` parser on 40,000 strings; no invariant broken. The scaffold's `tests/pravash.tcyr` smoke test is gone.
+  - Every suite passes on x86_64 ELF, x86_64 PE and aarch64: 1,755 checks in 19 suites (1,752 on PE), beside the
+    corpus. 2.0.1 had 1,480 in 18; the 1,499 it is recorded with counts its 19 files too.
+  - `scripts/golden/cr_sweep.py` (2.1.0, local): 209,062 random inputs of the eight correctly rounded functions
     against MPFR 4.2.2, 0 differences.
 - **Golden corpus** (`tests/golden/`): ai 579, bridge 3,964, buoyancy 1,716, common 3,683, compute 1,228, constants 35, coupling 5,043 (210 class S), debug 9,602, grid 1,120 (511 class
   S step rows), json 302, logging 251, math 34,049, mpm 1,336 (192 class S), phase_field 160 (75 class S), shallow 888 (142 class S step rows), sph 1,534 (190 class S), vof
   224 (63 class S) and vortex 2,293 rows, and the correctly rounded rows (MPFR 4.2.2): `math.cr.tsv` 43, `vortex.cr.tsv`
   3, `bridge.cr.tsv` 26, `grid.cr.tsv` 20, `sph.cr.tsv` 22 and `mpm.cr.tsv` 17 rows; and the f64-key rows (ADR 0002 #2):
-  `math.d3.tsv` 558, `sph.d3.tsv` 38 and `coupling.d3.tsv` 1 rows.
-  `validate.py` recomputes all 68,007 rows, every solver step by transcription, and the list-dependent rows again on
-  f64 keys, and every Debug text by its own printer: 0 failures (in about 100 s);
+  `math.d3.tsv` 558, `sph.d3.tsv` 38 and `coupling.d3.tsv` 1 rows; and the shallow-water rows of ADR 0002 #30 and #31:
+  `shallow.d30.tsv` 9.
+  `validate.py` recomputes all 68,007 rows, every solver step by transcription, the list-dependent rows again on f64
+  keys, the shallow-water rows again with its two repairs, and every Debug text by its own printer: 0 failures;
   `probe_tables.py` 41 of 41.
 - **Benchmarks** (`tests/pravash.bcyr`, [`../benchmarks-rust-v-cyrius.md`](../benchmarks-rust-v-cyrius.md)).
   - **Debug text** (M8 part d, `debug_d/*` against a twin, two pinned interleaved rounds): eight f64s 54× Rust's
     time (32 µs, the exact bignum digit search), a particle 6.4× and its pretty form 3.8×, an 8 × 8 grid after a step
     32×. Off the step path; filed with L16.
+  - **2.1.0 against 2.0.1** (side by side, the best of six): the median of 204 rows takes 0.63 of the time, none takes
+    longer. atan2 3,187 → 145 ns, `split_particle` into 8 339 → 2.4 µs, the sand column 960 → 160 µs. The numbers below
+    are from before it.
   - **The 2.0.0 record** (M8 part b; frozen, with Rust 1.3.0's numbers): all 57 rows of Rust's 21 criterion
     groups, three pinned interleaved rounds. The port runs at a median of 4.4× Rust's time (geometric mean 3.9×),
     from 0.76× to 37×:
@@ -167,27 +179,27 @@ Plan of record: [`pravash-port-plan.md`](pravash-port-plan.md).
 
 ## Upstream requests and stand-ins
 
-The conversion ledger is in the port plan, §8: 15 rows, 14 open and 1 closed (L12: struct assignment already copies
-records word-wise, so no record copy of pravash's own is needed). Each open row names its filed request. The
-stand-ins so far:
-- L1: `src/crmath.cyr`, `src/crlog.cyr` and their two table files;
-- L2: `src/mathx.cyr` and `src/constants.cyr`'s std float constants;
-- L3: `src/vec3.cyr`;
-- L4 and L9: `src/neighbor.cyr` (the neighbour grid, and the cells-only grid `drag_from_particles_indexed` takes;
-  the stable merge sort);
-- L7: `_pv_invert_3x3` in `src/sph_fns.cyr` (the MLS 3×3 inverse);
-- L5 and L6: `src/grid_solve.cyr` (the CG and the DST / IDST);
-- L10: `src/json.cyr`;
-- L11: `src/logging.cyr`'s Trace Event writer (a sakshi emit hook);
-- L15: `_pv_jr_f32` in `src/json.cyr` (the f32 reads: RN32 of the f64, the decimal compared exactly at a midpoint);
-- L13: `src/column.cyr`;
-- L14: `_pv_fmod` in `src/mathx.cyr`;
-- L16: `src/fmtf.cyr` and `src/debug.cyr` (Rust's float text and the derive's builders).
+The conversion ledger is in the port plan, §8: 17 rows, 8 open and 9 closed. 2.1.0 converted seven (L1, L2, L9, L14,
+L15, L16 and L17: the correctly rounded functions, the min / max rules and casts, the stable sort, fmod, the f32 parse,
+the shortest float text, and the pool that gives everything back) and kept L7, the MLS 3×3 inverse, as pravash's own.
+Every request behind them is closed in its project. The stand-ins that are left, none waiting for a release that is
+known to come:
+- L3: `src/vec3.cyr`; L4: `src/neighbor.cyr` (the neighbour grid, and the cells-only grid `drag_from_particles_indexed`
+  takes); L5 and L6: `src/grid_solve.cyr` (the CG and the DST / IDST); L8, the rule that keeps hisab off the step path.
+  hisab has had what they need since 3.4.2. What is left is pravash's choice, because hisab in production scope reaches
+  every consumer's compile;
+- L10: `src/json.cyr` (cyrius's derived readers are not strict);
+- L11: `src/logging.cyr`'s Trace Event writer (sakshi's exporter writes no span fields and no target);
+- L13: `src/column.cyr` (the stdlib's `vec` would do; a breaking change, for 3.0.0).
 
-Each is marked. `scripts/upstream_ledger.py --check`: 19 notes, 0 failures.
+Each is marked. `scripts/upstream_ledger.py --check`: 7 notes, 0 failures.
 
-- **M8 part d:** cyrius `2026-11-13-derive-debug-and-shortest-float-digits.md` (L16), with pravash's rows and the
-  `debug_d` numbers (Cyrius 3.8–54× Rust's time).
+**Open issues here:** one,
+[`logging_init`'s collision with goonj](issues/2026-11-15-logging-init-collides-with-goonj.md), which waits for 3.0.0
+or goonj's. The closed ones are in [`issues/archived/`](issues/archived/).
+
+**The requests, by milestone** (the record; all closed since but the two noted above, L10's strict reader and L11's span
+fields, which no request asks for yet).
 
 Filed 2026-11-11:
 - **hisab:** `2026-11-11-spatial-hash-per-step-rebuild-allocates.md`, `2026-11-11-no-matrix-free-linear-cg.md`,
@@ -234,8 +246,8 @@ Filed 2026-11-11:
 Direct (declared in `cyrius.cyml`):
 
 - stdlib: syscalls, string, alloc, str, fmt, io, vec, math, ganita, tagged, result, freelist, fnptr, atomic, thread, bayan,
-  chrono, sakshi
-- hisab 3.4.1 (test scope), which also declares sakshi 2.5.10
+  chrono, sakshi, float_text, sort
+- hisab 3.6.0 (test scope)
 - test stdlib (`[test] stdlib`, test / bench / fuzz builds only): assert, bench, overflow, simd
 - local tools only (not the library, not CI): MPFR 4.x (`libmpfr.so.6`) for `scripts/golden/validate.py`
 - the generator (`scripts/golden/`): Rust 1.3.0 by path, hisab 1.4.0, serde 1.0.229, serde_json 1.0.154
@@ -243,20 +255,18 @@ Direct (declared in `cyrius.cyml`):
 
 ## Consumers
 
-- **Cyrius:** none declares a pravash dependency yet.
-  - goonj (Cyrius 2.3.1) is a bridge partner; ushma (Rust 1.4.0) and pavan (no local repo) are the others.
-  - The `ai` configs point at daimon (Cyrius 2.5.6) and hoosh (Cyrius 2.12.3).
-- **Rust (crates.io, `^1`):** badal, pavan, khanij, soorat, kiran. soorat is local; its optional `fluids` feature
-  uses `sph` + `shallow`.
+- **Cyrius** (checked 2026-12-24, all on the tag 2.0.1): badal 2.2.0, khanij 2.1.0, pavan 2.1.1, soorat 2.0.1 and
+  vanaspati 2.2.0.
+  - goonj (Cyrius 2.4.0) and ushma (Cyrius 2.1.0) are bridge partners without a dependency.
+  - The `ai` configs point at daimon (Cyrius 2.5.6) and hoosh (Cyrius 3.0.2).
+- **Rust (crates.io, `^1`):** the 1.x releases of badal, pavan, khanij and soorat, and kiran.
 - **Intended:** kiran (water/smoke/fire), joshua (fluid simulation) and impetus (fluid–body interaction).
 
 ## Next
 
-The port is done, and 2.0.0 is released. The [roadmap](roadmap.md) plans what follows:
-- **2.0.x:** the findings that change Rust's behaviour, each with an ADR and derived rows where it moves a recorded
-  row: the 1.3.0 and 1.1.0 audits' (grid, sph, mpm, coupling, shallow, bridge) and 2.0.1's (time-step limits,
-  solver reports, non-finite inputs Rust passes through);
-- **2.1.x:** the consumers' first Cyrius builds (kiran, joshua, impetus), the 1.3.x deprecation notice on crates.io,
-  and the three JSON rows pending on bayan's policies;
-- **2.2.x – 2.x.x:** the 16 open stand-ins converting as their libraries ship (port plan §8): the stdlib, ganita, hisab
-  on the step path (L8, the largest), then sakshi's tracing and the speed findings.
+The [roadmap](roadmap.md) plans what follows:
+- **the audits' remaining findings** that change Rust's behaviour (grid, sph, mpm, coupling, shallow, bridge, time-step
+  limits, solver reports, non-finite inputs Rust passes through), each with an ADR and derived rows where it moves a
+  recorded row;
+- **the consumers:** kiran's, joshua's and impetus's first Cyrius builds, and the 1.3.x deprecation notice on crates.io;
+- **the stand-ins that are left** (above), of which hisab on the step path is the largest and pravash's own decision.

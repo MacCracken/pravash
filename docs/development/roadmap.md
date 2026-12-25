@@ -1,6 +1,6 @@
 # Pravash Roadmap
 
-> Last updated: 2026-11-13 (after 2.0.1). Planned work only: what is done is in the [CHANGELOG](../../CHANGELOG.md), for 2.0.0
+> Last updated: 2026-12-24 (2.1.0). Planned work only: what is done is in the [CHANGELOG](../../CHANGELOG.md), for 2.0.0
 > and every Rust release before it.
 
 2.0.0, the Cyrius library, was released on 2026-11-13. Its golden corpus (`tests/golden/`, frozen) records what Rust
@@ -10,12 +10,13 @@
 - states its divergence first, as an ADR 0002 row or a new ADR;
 - adds reference tests: an analytic solution, a conservation law or a convergence order;
 - puts its new outputs in derived rows that `validate.py` writes from its own transcription of the fix, as the
-  `.d3.tsv` rows were written for the f64 keys. It never patches a `.tsv` row or widens a tolerance class.
+  `.d3.tsv` rows were written for the f64 keys and the `.d30.tsv` rows for the shallow-water repairs. It never patches
+  a `.tsv` row or widens a tolerance class.
 
 An item marked **(API)** adds to the public surface. It ships additively, as a new function or setter. A Cyrius
 struct literal is positional, so a new field in an existing public struct would break consumers' literals.
 
-## 2.0.x — the audits' remaining findings
+## 2.x — the audits' remaining findings
 
 2.0.1's hardening pass (the CHANGELOG) fixed what it found that keeps Rust's behaviour. The items below change it,
 so each needs its ADR first. The 1.3.0 audit deferred most of them as larger design changes, and port plan D5 kept
@@ -70,7 +71,7 @@ external research).
   forces are applied after it and integrated again.
 - [ ] **δ-SPH has no lasting effect** (2.0.1). `apply_delta_sph` diffuses ρ, and the next step's summation
   recomputes ρ, which undoes it. The Molteni–Colagrossi form also lacks the hydrostatic correction. It needs a
-  continuity-equation density option (2.1+ below); document the limit now.
+  continuity-equation density option (Capabilities, below); document the limit now.
 - [ ] **Negative free-surface pressure** (2.0.1). Summation density with p = k(ρ − ρ₀) goes negative at the free
   surface, and particles clump. Offer a clamp ρ ≥ ρ₀ for WCSPH, as SPlisHSPlasH does (API).
 - [ ] **Neighbour lists.** A particle lists the 27 cells at its key ± 1 per axis, unfiltered: about 6× its true
@@ -91,11 +92,18 @@ external research).
 
 ### shallow
 
-- [ ] **The height clamping is silent** (1.1.0 audit). Track the mass it removes.
 - [ ] **Fully nonlinear Green–Naghdi.** The current dispersive option is a depth-weighted Peregrine operator.
 - [ ] **Thin layers** (2.0.1). u = hu/h just above the dry threshold can spike and collapse dt. Use Kurganov–Petrova
-  desingularisation, and a draining-time-step flux limit in place of the height clamp. That keeps h ≥ 0 and conserves
-  mass, which also covers the mass item above.
+  desingularisation. (The other half of this item, a draining limit so that the default scheme keeps its volume, is in
+  2.1.0, ADR 0002 #31. The height clamp added water where a cell drained, and took it where water flowed onto a cell
+  whose surface lay below its ground. It does neither now.)
+- [ ] **The finite-volume scheme past `cfl_dt(0.25)`** (2.1.0). Its fluxes can take more from a cell than it holds, and
+  the clamp at depth 0 then makes water, as in Rust. The default scheme's limit doesn't carry over as it is: the
+  momentum fluxes of a face have to be cut with its mass flux (Bollermann, Noelle and Lukáčová-Medviďová 2011, the
+  draining time step). It needs an ADR 0002 row.
+- [ ] **Water thinner than the bed's step from cell to cell** runs too slowly, by the hydrostatic reconstruction
+  (Delestre et al. 2012); the README's known limitations say by how much. A reconstruction that keeps the drive of thin
+  water would lift it (API: a scheme choice).
 - [ ] **Tracing in the hot loops** (1.1.0 audit, deferred for its cost). Measure a sakshi span inside the step
   first: `logging_b/span_on` takes 288 ns.
 
@@ -104,23 +112,18 @@ external research).
 - [ ] **A calibrated aeroacoustic model** (Proudman) for `tke_to_broadband_noise_db`. Today's scaling is only a
   relative cue.
 
-## 2.1.x — the consumers and the pending rows
+## 2.x — the consumers
 
-- [ ] **The consumers' first Cyrius builds:** kiran, joshua and impetus, on `[deps.pravash]` with `tag = "2.0.1"`.
-  None consumes the library yet. Each finding is a 2.1.x issue.
-- [ ] **The bridge partners:** goonj (Cyrius 2.3.1) first. ushma (Rust 1.4.0) and pavan (no local repo) follow
-  when they port.
+- [ ] **The intended consumers' first Cyrius builds:** kiran, joshua and impetus. badal, khanij, pavan, soorat and
+  vanaspati have theirs, on 2.0.1. Each finding is an issue here.
 - [ ] **The 1.3.x deprecation notice on crates.io** (port plan D1), pointing at the Cyrius library. crates.io still
-  shows 1.3.0 with no notice.
-- [ ] **The three pending JSON rows**, which wait on bayan's policies. Each is decided with bayan, then replayed:
-  - an integer `-0`, which serde_json reads as −0.0 and bayan as +0
-    (`bayan:docs/development/issues/2026-11-11-json-integer-negative-zero-loses-its-sign.md`);
-  - an integer past the i64 range (`100000000000000000000`), which serde_json reads into an f64 field as 1e20 and
-    bayan refuses (`bayan:docs/development/issues/2026-11-09-json-integer-above-i64-max-refuses-the-document.md`);
-  - a repeated unknown key (`"x"` twice), which serde_json ignores and bayan refuses
-    (`bayan:docs/development/issues/2026-11-09-json-duplicate-key-has-no-opt-in-for-ignored-members.md`).
+  shows 1.3.0 with no notice (checked 2026-11-13).
+- [ ] **3.0.0's removals:** `logging_init`, `logging_init_with_level` and `logging_init_profiling`, 2.0's names for the
+  `pv_logging_init` functions, which goonj defines too
+  ([the issue](issues/2026-11-15-logging-init-collides-with-goonj.md)). Things that also wait for a breaking release:
+  `PvColumn` as the stdlib's `vec` (L13, below), and the `ai` configs in a bundle of their own.
 
-### 2.1+ — capabilities (2.0.1's external research)
+### Capabilities (2.0.1's external research)
 
 - [ ] **Boundary particles** for walls and rigid bodies (Akinci et al. 2012). Today's clamp-and-damp walls add no
   density, so wall particles are density-deficient.
@@ -133,51 +136,31 @@ external research).
 - [ ] **A calibrated initial lattice:** `create_particle_block` takes the mass independently of the spacing, so
   Σm·W ≠ ρ₀ at t = 0 and the run starts with a pressure transient. Add a helper that sets m = ρ₀ / ΣW.
 
-## 2.2.x – 2.x.x — the stand-ins convert
+## 2.x — the stand-ins that are left
 
-Each conversion lands when its library ships the replacement (ADR 0003; the conversion ledger, port plan §8). It
-re-runs the parity rows its ledger row names, and its CHANGELOG entry names the row. A library that ships early
-converts early. Within each library, the order below is by size, smallest first.
+2.1.0 converted seven rows of the conversion ledger (port plan §8) to cyrius, ganita and bayan: L1, L2, L9, L14, L15,
+L16 and L17. L7, the MLS 3×3 inverse, stays pravash's own. What is left, with what each waits for:
 
-### 2.2.x — the stdlib (cyrius)
-
-- [ ] **L2:** the Rust-semantics `min`, `max` and `clamp`, the predicates, the typed float constants and the
-  saturating casts → the stdlib's `f64_*`.
-- [ ] **L9:** the stable merge sort → the stdlib's stable sort.
-- [ ] **L13:** `PvColumn` → a `vec` with a freeing grow, `vec_free_a`, and access that doesn't abort.
-- [ ] **L15:** the f32 field read → the stdlib's f32 decimal parse, over bayan's number text.
-- [ ] **L10:** the hand JSON codecs → `#derive(Serialize)` and `#derive(Deserialize)`, with the vector-array and
-  tagged-variant shapes.
-- [ ] **L17:** the worker pool keeps 12.8 KB per start → a `thread_join` that frees each thread's handle and TLS
-  block, and a `chan_free`. Also two stdlib requests outside the ledger, with pravash's numbers: the growable arena
-  that keeps a chunk per larger need (the JSON decode arena), and the string builder that never frees an outgrown
-  buffer.
-- [ ] **L16:** the Debug builders and the shortest float printer → `#derive(Debug)`, and the stdlib printer with
-  Rust's tie rule. The printer is the slowest row: eight f64s take 54× Rust's time.
-
-### 2.3.x — ganita
-
-- [ ] **L14:** the exact fmod → ganita's fmod.
-- [ ] **L7:** the MLS 3×3 inverse → `mat_inv_into`.
-- [ ] **L1:** crmath and crlog → ganita's correctly rounded functions. Every class C row stays at 0 ulp against the
-  correctly rounded rows.
-
-### 2.4.x — hisab on the step path
-
-- [ ] **L5:** the matrix-free CG → hisab's linear CG.
-- [ ] **L8, with L3, L4 and L6**, the largest: hisab back on the step path, once a call's allocation can be scoped
-  (the cyrius and hisab requests).
-  - The vectors, the spatial hash and the DST convert together, and every step row re-runs, with the soak test.
+- [ ] **L10:** the hand JSON codecs → `#derive(Serialize)` and `#derive(Deserialize)`. The shapes they need are in
+  cyrius 6.7.23. Waits for a strict derived reader: at 6.7.24 one takes a missing field, `null` or a string for a
+  number, and text after the value.
+- [ ] **L11:** the chrome://tracing writer → sakshi's Trace Event exporter. sakshi 2.6.0 has one. Waits for spans that
+  carry their fields and a target.
+- [ ] **L13:** `PvColumn` → the stdlib's `vec`, which has what it lacked since cyrius 6.7.21. Waits for 3.0.0: the
+  column is a value inside pravash's public structs.
+- [ ] **L8, with L3, L4, L5 and L6:** hisab back on the step path. Nothing upstream is missing since hisab 3.4.2 and
+  cyrius 6.7.19. It is pravash's own decision now, because hisab in production scope reaches every consumer's compile:
+  an empty program on pravash's sources took 4.1 s with hisab 3.6.0 and 1.2 s without (cyrius 6.7.24).
+  - The vectors, the spatial hash, the DST and the CG would convert together, and every step row re-run, with the soak
+    test.
   - L6 brings another DST algorithm, up to 67,000 ulp from 1.4.0's (port-parity §4.8). Its rows get a bound by
     the port-parity rule before their first comparison.
+  - A smaller hisab bundle, with only what a step needs, would change the cost. None exists.
 
-### 2.x.x — tracing and speed
+### Tracing and speed
 
-- [ ] **L11:** the chrome://tracing writer → sakshi's Trace Event exporter.
 - [ ] **Tracing from the worker pool.** sakshi's span stack belongs to the process, so the pool's threads emit
-  nothing, and a span past 16 deep isn't recorded.
-  - The exporter request (L11) asks for per-thread tracks.
-  - A per-thread span stack is the other half, and is not yet filed.
-- [ ] **Speed.** The median benchmark takes 4.4× Rust 1.3.0's time, from 0.76× to 37× (`create_particle_block`, on
-  the freelist's large blocks). The slow rows are filed upstream with their numbers. Re-measure against the 2.0.0
-  record ([benchmarks](../benchmarks-rust-v-cyrius.md)) as each conversion lands.
+  nothing, and a span past 16 deep isn't recorded. A per-thread span stack is not yet filed.
+- [ ] **Speed.** Against Rust 1.3.0 the median benchmark of 2.0.0 takes 4.4× the time, from 0.76× to 37×
+  ([benchmarks](../benchmarks-rust-v-cyrius.md)). 2.1.0 takes 0.63 of 2.0.1's time at the median, most of it by the
+  compiler. Rust's columns are frozen, so a new comparison with Rust needs both on one quiet machine.

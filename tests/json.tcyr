@@ -1,0 +1,295 @@
+# json.tcyr — Cyrius-only tests of src/json.cyr: what the golden JSON rows (tests/golden/json.tsv) can't say.
+#
+# The rows decode documents Rust 1.3.0 reads and check the values. These check the reader's memory, the Allocator a
+# writer grows the caller's builder through, and the edges of serde_json's number and duplicate-key rules in both
+# directions (what is read, and what is refused beside it).
+
+include "tests/lib.cyr"
+
+# Reads the C string doc as a material: its density's bits in *out and 1, or 0 when it is refused.
+fn density_of(doc, out): i64 {
+    var m: PvFluidMaterial = PV_FLUID_MATERIAL_WATER;
+    var t, e = PvFluidMaterial_from_json(doc, strlen(doc), &m);
+    if (is_err_result(t) == 1) { return 0; }
+    store64(out, _pv_bits(m.density));
+    return 1;
+}
+
+# Asserts that a material whose density is the JSON text `num` reads, with a density of the bits `want`.
+fn want_density(num, want) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"density\":");
+    str_builder_add_cstr(sb, num);
+    str_builder_add_cstr(sb, ",\"viscosity\":1,\"surface_tension\":2,\"speed_of_sound\":3}");
+    var s = str_builder_build(sb);
+    var w[8];
+    store64(&w, 0);
+    var m: PvFluidMaterial = PV_FLUID_MATERIAL_WATER;
+    var t, e = PvFluidMaterial_from_json(str_data(s), str_len(s), &m);
+    assert_eq(is_err_result(t), 0, num);
+    assert_eq(_pv_bits(m.density), want, num);
+    return 0;
+}
+
+# A material document.
+var _DOC = "{\"density\":1000.5,\"viscosity\":0.001,\"surface_tension\":0.072,\"speed_of_sound\":1480.0}";
+
+# The decode memory outlives the caller's allocation scopes: the first decode inside a scope, and the next after it.
+fn test_decode_memory() {
+    test_group("json_decode_memory_is_its_own");
+    var ar = arena_allocator_growable(65536);
+    var w[8];
+    assert_eq(alloc_push(ar), 0, "a scope opens");
+    assert_eq(density_of(_DOC, &w), 1, "a decode inside it reads");
+    assert_eq(alloc_scope_used(), 0, "and takes nothing from the scope");
+    var pop = alloc_pop();
+    var reset = reset_via(ar);
+    # The caller's next block is where the scope's first one was.
+    var n = 1024;
+    var mine = alloc_via(ar, n * 8);
+    for (var i = 0; i < n; i = i + 1) { store64(mine + i * 8, 0x5A5A5A5A5A5A5A5A); }
+    store64(&w, 0);
+    var read = density_of(_DOC, &w);
+    var intact = 1;
+    for (var i2 = 0; i2 < n; i2 = i2 + 1) { if (load64(mine + i2 * 8) != 0x5A5A5A5A5A5A5A5A) { intact = 0; } }
+    assert_eq(intact, 1, "a later decode leaves the caller's memory alone");
+    assert_eq(read, 1, "and reads");
+    assert_eq(load64(&w), 0x408F440000000000, "density 1000.5");
+
+    test_group("json_decode_memory_is_reused");
+    var used = alloc_used();
+    for (var r = 0; r < 200; r = r + 1) { var again = density_of(_DOC, &w); }
+    assert_eq(alloc_used() - used, 0, "200 decodes take nothing from the bump heap");
+    assert_eq(_pv_jm_end - _pv_jm_chunk, _PV_JM_CHUNK, "and hold the one chunk of 4,096 bytes the first took");
+    assert_eq(load64(_pv_jm_chunk), 0, "with none before it");
+    return 0;
+}
+
+# What a chunk list gives back and copies.
+fn test_decode_chunks() {
+    test_group("json_decode_chunks");
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"x\":[0");
+    for (var i = 0; i < 60000; i = i + 1) { str_builder_add_cstr(sb, ",0"); }
+    str_builder_add_cstr(sb, "],\"density\":1000.5,\"viscosity\":0,\"surface_tension\":0,\"speed_of_sound\":0}");
+    var big = str_builder_build(sb);
+    var w[8];
+    # Every chunk of the large document refused in turn: the read is refused, and answers once there is memory.
+    var took = 0 - 1;
+    var refused = 1;
+    var m: PvFluidMaterial = PV_FLUID_MATERIAL_WATER;
+    var small = density_of(_DOC, &w);
+    for (var k = 0; k < 64 && took < 0; k = k + 1) {
+        small = small & density_of(_DOC, &w);
+        fl_fail_after(k);
+        var t, e = PvFluidMaterial_from_json(str_data(big), str_len(big), &m);
+        fl_fail_after(0 - 1);
+        if (is_err_result(t) == 0) { took = k; } elif (e != PV_ERR_DESERIALIZE) { refused = 0; }
+    }
+    assert(took > 1 && refused == 1, "no memory for any one chunk of a large document: refused, no crash");
+    assert(m.density == 1000.5 && small == 1, "then it reads, and so does a small one between");
+    var poison = fl_poison_enable();
+    var live0 = fl_live_count();
+    small = density_of(_DOC, &w);
+    var t1, e1 = PvFluidMaterial_from_json(str_data(big), str_len(big), &m);
+    small = small & density_of(_DOC, &w);
+    var live1 = fl_live_count() - live0;
+    var viol = fl_poison_violations();
+    poison = fl_poison_disable();
+    assert(is_err_result(t1) == 0 && small == 1, "a large document between two small ones");
+    assert(live1 <= 1 && viol == 0, "the next decode gives back all but one of its chunks");
+
+    assert(_pv_jm_take(0, 0) == 0 && _pv_jm_take(0, ALLOC_MAX + 1) == 0, "no block of 0 bytes, nor past ALLOC_MAX");
+    var a = _pv_jm_take(0, 16);
+    store64(a, 11);
+    store64(a + 8, 12);
+    var b = _pv_jm_regrow(0, a, 16, 24);
+    store64(b + 16, 13);
+    var c = _pv_jm_regrow(0, b, 24, 8);
+    var d = _pv_jm_take(0, 5);
+    assert(load64(b) == 11 && load64(b + 8) == 12 && load64(c) == 11, "a block grown and shrunk keeps its bytes");
+    assert(b != a && c != b && (a & 7) == 0 && (b & 7) == 0 && (d & 7) == 0, "blocks apart, on whole words");
+    var last = _pv_jm_take(0, 24);
+    store64(last + 16, 77);
+    _pv_jm_next = last;
+    var f = _pv_jm_regrow(0, b, 24, 16);
+    assert(f == last && load64(f + 8) == 12, "a block shrunk to its first two words");
+    assert_eq(load64(f + 16), 77, "and written no further than its end");
+    # A block larger than twice the chunk before it, then more chunks, all but the newest given back by the rewind.
+    var need = (_pv_jm_end - _pv_jm_chunk) * 3;
+    var g = _pv_jm_take(0, need);
+    assert(g != 0 && g >= _pv_jm_chunk + 8 && g + need <= _pv_jm_end, "a large block lies inside its chunk");
+    poison = fl_poison_enable();
+    live0 = fl_live_count();
+    for (var c2 = 0; c2 < 4; c2 = c2 + 1) { var h = _pv_jm_take(0, _pv_jm_end - _pv_jm_chunk); }
+    live1 = fl_live_count() - live0;
+    var rw = _pv_jm_rewind(0);
+    var live2 = fl_live_count() - live0;
+    poison = fl_poison_disable();
+    assert(live1 == 4 && live2 <= 1, "four more chunks, and one of them left by the rewind");
+    assert_eq(bayan_json_parse_state_size(), _PV_JP_STATE, "bayan's parser state is the size reserved for it");
+    return 0;
+}
+
+# The numbers an f64 field takes: what serde_json 1.0.157 (`float_roundtrip`) reads from the same texts.
+fn test_numbers() {
+    test_group("json_f64_reads");
+    want_density("1000", 0x408F400000000000);
+    want_density("-0", 0x8000000000000000);
+    want_density("-0.0", 0x8000000000000000);
+    want_density("9223372036854775807", 0x43E0000000000000);
+    want_density("9223372036854775809", 0x43E0000000000000);
+    want_density("18446744073709551615", 0x43F0000000000000);
+    want_density("18446744073709551616", 0x43F0000000000000);
+    want_density("-9223372036854775809", 0xC3E0000000000000);
+    want_density("100000000000000000000", 0x4415AF1D78B58C40);
+    want_density("5e-324", 1);
+    var w[8];
+    var tail = ",\"viscosity\":1,\"surface_tension\":2,\"speed_of_sound\":3}";
+    var bad = 0;
+    for (var k = 0; k < 7; k = k + 1) {
+        var num = "null";
+        if (k == 1) { num = "1e400"; }
+        if (k == 2) { num = "-1e400"; }
+        if (k == 3) { num = "true"; }
+        if (k == 4) { num = "\"1\""; }
+        if (k == 5) { num = "[1]"; }
+        if (k == 6) { num = "01"; }
+        var sb = str_builder_new();
+        str_builder_add_cstr(sb, "{\"density\":");
+        str_builder_add_cstr(sb, num);
+        str_builder_add_cstr(sb, tail);
+        var s = str_builder_build(sb);
+        var m: PvFluidMaterial;
+        var t, e = PvFluidMaterial_from_json(str_data(s), str_len(s), &m);
+        if (is_err_result(t) == 0 || e != PV_ERR_DESERIALIZE) { bad = bad + 1; }
+    }
+    assert_eq(bad, 0, "null, ±1e400, a boolean, a string, an array and a leading zero are refused");
+
+    test_group("json_integer_reads");
+    assert_eq(phase_of("255"), 255, "a phase of 255");
+    assert_eq(phase_of("0"), 0, "and of 0");
+    assert_eq(phase_of("-0"), 0 - 1, "-0 is a float, as in serde_json: refused");
+    assert_eq(phase_of("256"), 0 - 1, "256: refused");
+    assert_eq(phase_of("18446744073709551615"), 0 - 1, "u64::MAX: refused (its bits are -1)");
+    assert_eq(phase_of("1.0"), 0 - 1, "1.0: refused");
+    assert_eq(iterations_of("9223372036854775807"), 9223372036854775807, "a size of i64::MAX");
+    assert_eq(iterations_of("9223372036854775808"), 0 - 1, "one above it: refused (Rust's usize holds it)");
+    assert_eq(iterations_of("-1"), 0 - 1, "a negative one: refused");
+    return 0;
+}
+
+# The phase of a particle document whose phase is the JSON text num, or -1 when it is refused.
+fn phase_of(num): i64 {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "[[0,0,0],[0,0,0],[0,0,0],1,1,1,");
+    str_builder_add_cstr(sb, num);
+    str_builder_add_cstr(sb, ",[0,0,0],1,1]");
+    var s = str_builder_build(sb);
+    var p: PvFluidParticle;
+    var t, e = PvFluidParticle_from_json(str_data(s), str_len(s), &p);
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    return p.phase;
+}
+
+# The diffusion_iterations of a grid config whose count is the JSON text num, or -1 when it is refused.
+fn iterations_of(num): i64 {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "[0.1,0,");
+    str_builder_add_cstr(sb, num);
+    str_builder_add_cstr(sb, ",1,\"NoSlip\",0,0,0,false,false,0,false,false]");
+    var s = str_builder_build(sb);
+    var c: PvGridConfig;
+    var t, e = PvGridConfig_from_json(str_data(s), str_len(s), &c);
+    if (is_err_result(t) == 1) { return 0 - 1; }
+    return c.diffusion_iterations;
+}
+
+# 1 when the document doc, whose four fields are 1, 2, 3 and 4 and whose rest is `rest`, reads as them; 0 when refused.
+fn reads_with(rest): i64 {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"density\":1,\"viscosity\":2,\"surface_tension\":3,\"speed_of_sound\":4,");
+    str_builder_add_cstr(sb, rest);
+    str_builder_add_cstr(sb, "}");
+    var s = str_builder_build(sb);
+    var m: PvFluidMaterial = PV_FLUID_MATERIAL_WATER;
+    var t, e = PvFluidMaterial_from_json(str_data(s), str_len(s), &m);
+    if (is_err_result(t) == 1) { return 0; }
+    if (m.density != 1.0 || m.viscosity != 2.0 || m.surface_tension != 3.0 || m.speed_of_sound != 4.0) { return 0 - 1; }
+    return 1;
+}
+
+# Fields serde ignores, and the ones it refuses twice.
+fn test_repeated_fields() {
+    test_group("json_repeated_and_unknown_fields");
+    assert_eq(reads_with("\"x\":1,\"x\":2"), 1, "an unknown field twice: read");
+    assert_eq(reads_with("\"x\":{\"a\":1,\"a\":2}"), 1, "a repeated key inside one: read");
+    assert_eq(reads_with("\"x\":1e400,\"y\":-1e400"), 1, "a number past f64 in one: read");
+    assert_eq(reads_with("\"density\":1"), 0, "a known field twice, the same value: refused");
+    assert_eq(reads_with("\"speed_of_sound\":null"), 0, "and null the second time: refused");
+    assert_eq(reads_with("\"Density\":7"), 1, "names are case-sensitive");
+    assert_eq(reads_with("\"x\":\"\t\""), 0, "a raw control byte in a string: refused");
+    var sh: PvShape;
+    var d1 = "{\"Sphere\":{\"radius\":1,\"radius\":2}}";
+    var t1, e1 = body_shape_from_json(d1, strlen(d1), &sh);
+    assert_eq(is_err_result(t1), 1, "a variant's field twice: refused");
+    var d2 = "{\"Sphere\":{\"radius\":1.5,\"y\":1,\"y\":2}}";
+    var t2, e2 = body_shape_from_json(d2, strlen(d2), &sh);
+    assert(is_err_result(t2) == 0 && sh.radius == 1.5, "and an unknown one twice: read");
+    var d3 = "{\"Sphere\":{\"radius\":1},\"Sphere\":{\"radius\":1}}";
+    var t3, e3 = body_shape_from_json(d3, strlen(d3), &sh);
+    assert_eq(is_err_result(t3), 1, "a variant twice: refused");
+    var d4 = "[1,1,1,1,[0,0,0],1,1]";
+    var kp: PvSphKernelParams;
+    var t4, e4 = PvSphKernelParams_from_json(d4, strlen(d4), &kp);
+    assert_eq(is_err_result(t4), 0, "kernel parameters as an array");
+    var k = 0;
+    var d5 = "{\"Laminar\":null,\"Laminar\":null}";
+    var t5, e5 = flow_regime_from_json(d5, strlen(d5), &k);
+    assert_eq(is_err_result(t5), 1, "a unit variant twice: refused");
+    return 0;
+}
+
+# A builder made on an Allocator of its own grows on it, whoever appends.
+fn test_builder_owner() {
+    test_group("json_writes_on_the_builders_allocator");
+    var ar = arena_allocator_growable(65536);
+    var sb = str_builder_new_a(ar);
+    var used = alloc_used();
+    var p: PvFluidParticle = PvFluidParticle_new(PvVec3_zero(), 1.0);
+    var rc = 0;
+    for (var i = 0; i < 20; i = i + 1) { rc = rc | p.to_json(sb); }
+    rc = rc | p.debug(sb, 1);
+    assert(rc == 0 && load64(sb + 8) > 4000, "20 particles and a debug text written");
+    # f32 fields too, each of them at some offset the append that finds the buffer full.
+    var kp: PvSphKernelParams;
+    var doc = "[0.1,0.2,0.3,0.4,[0.5,0.6,0.7],0.8,9]";
+    var t, e = PvSphKernelParams_from_json(doc, strlen(doc), &kp);
+    rc = is_err_result(t);
+    ar = arena_allocator_growable(8388608);
+    used = alloc_used();
+    for (var off = 0; off < 200; off = off + 1) {
+        var sk = str_builder_new_a(ar);
+        for (var j = 0; j < off; j = j + 1) { rc = rc | str_builder_add_cstr_a(ar, sk, " "); }
+        rc = rc | kp.to_json(sk);
+        rc = rc | kp.debug(sk, 0);
+    }
+    assert_eq(rc, 0, "200 kernel parameters written");
+    assert_eq(alloc_used() - used, 0, "and nothing taken from the default heap");
+    return 0;
+}
+
+# Runs the JSON tests.
+fn main() {
+    alloc_init();
+    test_decode_memory();
+    test_decode_chunks();
+    test_numbers();
+    test_repeated_fields();
+    test_builder_owner();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

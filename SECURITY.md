@@ -4,7 +4,7 @@
 
 | Version | Language | Status |
 |---|---|---|
-| 2.0.x | Cyrius | Supported: the current line, the port of 1.3.0 (`docs/development/pravash-port-plan.md`) |
+| 2.x | Cyrius | Supported: the current line, the port of 1.3.0 (`docs/development/pravash-port-plan.md`) |
 | 1.3.x | Rust | Supported. The final Rust line, at the tag `1.3.0`. Security fixes ship as 1.3.x |
 | < 1.3 | Rust | Not supported |
 
@@ -31,7 +31,7 @@ responsibly through **GitHub Security Advisories**:
 
 ## Scope
 
-This policy covers the `pravash` Rust crate and its published API, and the Cyrius library as it is ported.
+This policy covers the Cyrius library, and the `pravash` Rust crate and its published API.
 The Rust crate's hidden `oracle` feature is port tooling, not public API. Vulnerabilities in dependencies
 (hisab, the Cyrius stdlib, or the Rust crates) should be reported to the respective upstream projects (and
 flagged here if they affect pravash users).

@@ -5,7 +5,7 @@
 # `ConstitutiveModel` is a data-carrying enum: the kind enum `PvConstitutiveModel` and the payload struct
 # `PvConstitutiveLaw`, the union of the variants' fields (port plan §7.3, ADR 0002 #25). Rust's `[f64; 4]` 2 × 2
 # matrices (the deformation gradient, the stress) are `PvMat2`, row-major. Every formula is Rust's in its operation
-# order, on the correctly rounded primitives (src/crmath.cyr, src/crlog.cyr): the 2 × 2 SVD's hypot, atan2, sin and
+# order, on the correctly rounded primitives (src/mathx.cyr, ADR 0004): the 2 × 2 SVD's hypot, atan2, sin and
 # cos, the Hencky strain's ln and exp, the friction angle's sin. So the step and stress rows are class C, equal to the
 # correctly rounded rows where glibc misrounds (tests/golden/mpm.cr.tsv). The grid's cell lookup is the FLIP solver's
 # (`_pv_flip_axis`, the same expression). A kind outside the enum, which Rust can't hold, is refused by `validate`
@@ -90,8 +90,8 @@ fn constitutive_model_name(k): i64 {
 # the private `validate_elastic`.
 #must_use
 fn _pv_mpm_validate_elastic(youngs_modulus: f64, poisson_ratio: f64): Result {
-    if (youngs_modulus <= 0.0 || _pv_is_finite(youngs_modulus) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
-    if (poisson_ratio <= -1.0 || poisson_ratio >= 0.5 || _pv_is_finite(poisson_ratio) == 0) {
+    if (youngs_modulus <= 0.0 || f64_is_finite(youngs_modulus) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (poisson_ratio <= -1.0 || poisson_ratio >= 0.5 || f64_is_finite(poisson_ratio) == 0) {
         return Err(PV_ERR_INVALID_PARAMETER);
     }
     return Ok(0);
@@ -104,8 +104,8 @@ fn _pv_mpm_validate_elastic(youngs_modulus: f64, poisson_ratio: f64): Result {
 fn constitutive_model_validate(m: *PvConstitutiveLaw): Result {
     match m.kind {
         PV_CONSTITUTIVE_MODEL_FLUID => {
-            if (m.bulk_modulus <= 0.0 || _pv_is_finite(m.bulk_modulus) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
-            if (m.viscosity < 0.0 || _pv_is_finite(m.viscosity) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+            if (m.bulk_modulus <= 0.0 || f64_is_finite(m.bulk_modulus) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+            if (m.viscosity < 0.0 || f64_is_finite(m.viscosity) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
             return Ok(0);
         }
         PV_CONSTITUTIVE_MODEL_NEO_HOOKEAN => {
@@ -491,7 +491,7 @@ fn PvMpmSolver_new(nx, ny, dx: f64, out: *PvMpmSolver): Result {
     }
     # nx and ny are usizes: a word at or above 2^63 reads negative, and is a size Rust accepts until nx·ny.
     if ((nx >= 0 && nx < 4) || (ny >= 0 && ny < 4)) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
-    if (dx <= 0.0 || _pv_is_finite(dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (dx <= 0.0 || f64_is_finite(dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
     var ov = _pv_fg_mul_class(nx, ny);
     if (ov == 2) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
     if (ov == 1) { return Err(PV_ERR_OUT_OF_MEMORY); }
@@ -527,13 +527,13 @@ impl PvMpmSolver {
     fn step(self, ps: *PvFluidParticle, n, mpm: *PvMpmParticle, nm, gravity: PvVec3, dt: f64): Result {
         var trace = _pv_span(_PV_LOG_MPM, "mpm::step", "n", n, 0, 0, 0, 0);
         if (_pv_mpm_whole(self) == 0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
-        if (_pv_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
+        if (f64_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
         if (n != nm) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
         for (var c = 0; c < nm; c = c + 1) {
             var mc: *PvMpmParticle = mpm + c;
             var vt, vv = constitutive_model_validate(_pv_mpm_model(mc));
             if (is_err_result(vt) == 1) { _pv_span_end(trace); return Err(vv); }
-            if (_pv_is_finite(mc.volume_0) == 0 || mc.volume_0 <= 0.0) {
+            if (f64_is_finite(mc.volume_0) == 0 || mc.volume_0 <= 0.0) {
                 _pv_span_end(trace);
                 return Err(PV_ERR_INVALID_PARAMETER);
             }
@@ -737,7 +737,7 @@ impl PvMpmSolver {
             var q10: f64 = load64(&nf + 16);
             var q11: f64 = load64(&nf + 24);
             var ndet: f64 = q00 * q11 - q01 * q10;
-            if (ndet >= lo && ndet <= hi && _pv_is_finite(ndet) == 1) {
+            if (ndet >= lo && ndet <= hi && f64_is_finite(ndet) == 1) {
                 mr.deformation_grad.m00 = q00;
                 mr.deformation_grad.m01 = q01;
                 mr.deformation_grad.m10 = q10;

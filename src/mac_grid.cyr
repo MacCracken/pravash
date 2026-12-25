@@ -66,7 +66,7 @@ fn _pv_mac_sizes(nx, ny) {
 fn PvMacGrid_new(nx, ny, dx: f64, out: *PvMacGrid): Result {
     _pv_mac_zero(out);
     if ((nx >= 0 && nx < 4) || (ny >= 0 && ny < 4)) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
-    if (dx <= 0.0 || _pv_is_finite(dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (dx <= 0.0 || f64_is_finite(dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
     var cn, vxn, vyn = _pv_mac_sizes(nx, ny);
     if (cn < 0) { return Err(PV_ERR_OUT_OF_MEMORY); }
     var ok = 1;
@@ -195,11 +195,11 @@ impl PvMacGrid {
     fn step(self, config: *PvGridConfig): Result {
         var trace = _pv_span(_PV_LOG_GRID, "mac::step", "nx", self.nx, "ny", self.ny, 0, 0);
         var dt: f64 = config.dt;
-        if (_pv_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
+        if (f64_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
         if (config.pressure_iterations == 0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
         var alpha: f64 = config.buoyancy_alpha;
         var amb: f64 = config.ambient_density;
-        if (_pv_is_finite(alpha) == 0 || _pv_is_finite(amb) == 0) {
+        if (f64_is_finite(alpha) == 0 || f64_is_finite(amb) == 0) {
             _pv_span_end(trace);
             return Err(PV_ERR_INVALID_PARAMETER);
         }
@@ -215,7 +215,7 @@ impl PvMacGrid {
             _pv_span_end(trace); return Err(PV_ERR_INVALID_GRID_RESOLUTION);
         }
         var dx: f64 = self.dx;
-        if (_pv_is_finite(dx) == 0 || dx <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
+        if (f64_is_finite(dx) == 0 || dx <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
         var sdiv: *PvColumn = _pv_mac_col(self, 4);
         var sden: *PvColumn = _pv_mac_col(self, 5);
         if (sdiv.resize(cn, 0) == 0 || sden.resize(cn, 0) == 0) {

@@ -5,7 +5,7 @@ description = "pravash — fluid dynamics: SPH, Euler/Navier-Stokes grids, shall
 license = "GPL-3.0-only"
 repository = "https://github.com/MacCracken/pravash"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 [build]
 entry = "src/main.cyr"
@@ -14,36 +14,38 @@ output = "build/pravash"
 dce = true
 
 # stdlib leaves, vendored into lib/ by `cyrius deps` and prepended to every compile (port plan §1.1, M0 step 3).
-#   math     — f64_sin / f64_cos and the _polyfill transcendentals (cross-target determinism)
-#   ganita   — ganita_f64_hypot / pow / cbrt, mat_inv (ganita 1.2.15 in the 6.7.18 bundle)
+#   math     — f64_min / f64_max / f64_clamp, the predicates, the saturating casts and the f32 parse (6.7.21, 6.7.23)
+#   ganita   — the correctly rounded transcendentals (ganita_f64_*_cr, ADR 0004), cbrt and the exact fmod (ganita 1.5.1
+#              in the 6.7.24 bundle)
 #   tagged / result — the value-form Option and Result
 #   freelist — fl_alloc / fl_free: solver-owned storage that is returned, not leaked
 #   fnptr    — closures and callbacks (the CG operator, autodiff_gradient)
 #   atomic / thread — the worker pool for the runtime thread count (ADR 0002 #4)
-#   bayan    — #derive(Serialize) / #derive(Deserialize) JSON (ADR 0002 #6)
+#   bayan    — the JSON value tree the readers parse with (ADR 0002 #6)
 # hisab's own bundle needs math, alloc, vec, ganita, result, str and fmt (hisab dist/hisab.deps).
-#   chrono   — the wall clock that names the Trace Event file (logging_init_profiling)
+#   chrono   — the wall clock that names the Trace Event file (pv_logging_init_profiling)
 #   sakshi   — tracing: every module's spans and warnings, and the init helpers (src/logging.cyr, ADR 0002 #28);
 #              here since M7 part b, when the first library module logged (it came only through hisab's test
 #              compiles before)
-# ⚠ hisab 3.4.1 (test scope) also declares a [deps.sakshi] package, so `cyrius deps` warns "refusing to overwrite
-# stdlib leaf 'sakshi'": the stdlib copy wins, and the two are byte-identical at sakshi 2.5.10. Only hisab can retire
-# it (hisab:docs/development/issues/2026-11-11-deps-sakshi-package-warns-every-consumer.md, pravash's note added).
+#   float_text — the shortest text of an f64 and an f32, Rust's `{:?}` and serde_json's (6.7.23)
+#   sort     — sort_stable_words: the neighbour grid's cells and the z-order (6.7.21)
 [deps]
 stdlib = ["syscalls", "string", "alloc", "str", "fmt", "io", "vec", "math", "ganita",
-    "tagged", "result", "freelist", "fnptr", "atomic", "thread", "bayan", "chrono", "sakshi"]
+    "tagged", "result", "freelist", "fnptr", "atomic", "thread", "bayan", "chrono", "sakshi",
+    "float_text", "sort"]
 
-# hisab 3.4.1, pinned by tag. `scope = "test"`: the bundle calls no hisab. Its returned values
-# allocate unscoped while cyrius S1 / hisab H9 are open, so the step path uses stand-ins (ADR 0003), and a
-# production-scope dependency would reach every consumer's compile (impetus measured 3.68 MB against
-# 1.70 MB for an empty program). The one call, M7's autodiff tape, is src/compute_ad.cyr, outside `[lib]`
+# hisab 3.6.0, pinned by tag. `scope = "test"`: the bundle calls no hisab, and the step path uses stand-ins
+# (ADR 0003, port plan §8). hisab's calls can be scoped since cyrius 6.7.19 and hisab 3.4.2, but a
+# production-scope dependency would reach every consumer's compile: an empty program on pravash's sources
+# took 4.1 s with hisab and 1.2 s without (cyrius 6.7.24). The one call, M7's autodiff tape, is
+# src/compute_ad.cyr, outside `[lib]`
 # as itihas keeps src/mcp.cyr: a consumer that wants it includes that file after the bundle and declares
 # hisab itself (ADR 0002 #26). A `[lib.autodiff]` profile was tried: distlib can't verify it against a
 # test-scope hisab and reports the seven `ad_*` names as consumer-supplied. No `path =` override: it would
 # bypass the commit pin.
 [deps.hisab]
 git = "https://github.com/MacCracken/hisab.git"
-tag = "3.4.1"
+tag = "3.6.0"
 modules = ["dist/hisab.cyr"]
 scope = "test"
 
@@ -62,10 +64,6 @@ modules = [
     "src/error.cyr",
     "src/constants.cyr",
     "src/constants_private.cyr",
-    "src/crmath_data.cyr",
-    "src/crmath.cyr",
-    "src/crlog_data.cyr",
-    "src/crlog.cyr",
     "src/mathx.cyr",
     "src/logging.cyr",
     "src/vec3.cyr",
@@ -96,6 +94,5 @@ modules = [
     "src/str_debug_data.cyr",
     "src/ai.cyr",
     "src/json.cyr",
-    "src/fmtf.cyr",
     "src/debug.cyr",
 ]

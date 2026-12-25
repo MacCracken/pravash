@@ -133,7 +133,7 @@ fn solver_run(s: *PvSphSolver, ps: *PvFluidParticle, n, steps, cfg: *PvFluidConf
 fn positions_finite(ps: *PvFluidParticle, n): i64 {
     for (var i = 0; i < n; i = i + 1) {
         var p: *PvFluidParticle = ps + i;
-        if (_pv_is_finite(p.position.x) == 0 || _pv_is_finite(p.position.y) == 0) { return 0; }
+        if (f64_is_finite(p.position.x) == 0 || f64_is_finite(p.position.y) == 0) { return 0; }
     }
     return 1;
 }
@@ -420,7 +420,7 @@ fn test_pcisph_basics() {
     var bad = 0;
     for (var i = 0; i < bn; i = i + 1) {
         var q: *PvFluidParticle = b + i;
-        if (_pv_is_finite(q.density) == 0 || q.density < 0.0 || _pv_is_finite(q.position.x) == 0) { bad = bad + 1; }
+        if (f64_is_finite(q.density) == 0 || q.density < 0.0 || f64_is_finite(q.position.x) == 0) { bad = bad + 1; }
     }
     assert_eq(bad, 0, "every density finite and ≥ 0, every position finite");
     PvSphSolver_drop(&s2);
@@ -477,7 +477,7 @@ fn test_cfl_and_dfsph() {
     var set = g.vx.set_f(i, one);
     var dt: f64 = g.cfl_dt(0.001, 0.5);
     var lim: f64 = (0.5 * 0.1) / 1.0;
-    assert(dt > 0.0 && _pv_is_finite(dt) == 1 && dt <= lim, "0 < dt ≤ CFL·dx/v");
+    assert(dt > 0.0 && f64_is_finite(dt) == 1 && dt <= lim, "0 < dt ≤ CFL·dx/v");
     PvFluidGrid_drop(&g);
 
     test_group("test_shallow_cfl_dt");
@@ -485,7 +485,7 @@ fn test_cfl_and_dfsph() {
     var st, sv = PvShallowWater_new(10, 10, 0.1, 1.0, &sw);
     assert_eq(is_ok(st), 1, "a 10 × 10 lake");
     var sdt: f64 = sw.cfl_dt(0.5);
-    assert(sdt > 0.0 && _pv_is_finite(sdt) == 1 && sdt < 0.1, "0 < dt < 0.1");
+    assert(sdt > 0.0 && f64_is_finite(sdt) == 1 && sdt < 0.1, "0 < dt < 0.1");
     PvShallowWater_drop(&sw);
 
     test_group("test_dfsph_empty");
@@ -508,7 +508,7 @@ fn test_cfl_and_dfsph() {
     var bad = 0;
     for (var k = 0; k < bn; k = k + 1) {
         var q: *PvFluidParticle = b + k;
-        if (_pv_is_finite(q.position.x) == 0) { bad = bad + 1; }
+        if (f64_is_finite(q.position.x) == 0) { bad = bad + 1; }
     }
     assert_eq(bad, 0, "every position finite");
     PvSphSolver_drop(&s2);
@@ -643,7 +643,7 @@ fn test_heat_visco_adaptive() {
     var bad = 0;
     for (var k3 = 0; k3 < fn2; k3 = k3 + 1) {
         var z: *PvFluidParticle = fps + k3;
-        if (_pv_is_finite(z.acceleration.x) == 0 || _pv_is_finite(z.conformation.0) == 0) { bad = bad + 1; }
+        if (f64_is_finite(z.acceleration.x) == 0 || f64_is_finite(z.conformation.0) == 0) { bad = bad + 1; }
     }
     assert_eq(bad, 0, "the stress and the conformation stay finite");
     PvSphSolver_drop(&s);
@@ -678,7 +678,7 @@ fn test_mls_interior() {
     var c0: f64 = load64(c);
     var c4: f64 = load64(c + 32);
     var c8: f64 = load64(c + 64);
-    assert(_pv_is_finite(c0) == 1 && _pv_is_finite(c4) == 1 && _pv_is_finite(c8) == 1, "an interior one is finite");
+    assert(f64_is_finite(c0) == 1 && f64_is_finite(c4) == 1 && f64_is_finite(c8) == 1, "an interior one is finite");
     fl_free(cp);
     PvSphSolver_drop(&s);
     fl_free(bp);
@@ -864,7 +864,7 @@ fn test_eos_and_totals() {
     var apg0: f64 = f64_abs(pg0);
     assert(apg0 > 0.0, "the gradient scalar at r = 0 is nonzero (the formula's)");
     var lap: f64 = _pv_kc_poly6_lap(&kc, 0.0);
-    assert_eq(_pv_is_finite(lap), 1, "the Laplacian at r = 0 is finite");
+    assert_eq(f64_is_finite(lap), 1, "the Laplacian at r = 0 is finite");
     var o1: f64 = _pv_kc_poly6(&kc, 1.1);
     var o2: f64 = _pv_kc_poly6_grad(&kc, 1.1);
     var o3: f64 = _pv_kc_poly6_lap(&kc, 1.1);
@@ -938,7 +938,7 @@ fn test_wendland_and_viscosity() {
     var hb: PvNonNewtonianModel = PvNonNewtonianModel_herschel_bulkley(50.0, 1.0, 0.5);
     var hv: f64 = non_newtonian_viscosity_effective_viscosity(&hb, 1.0);
     assert(hv > 50.0, "the yield stress contributes");
-    assert_eq(_pv_is_finite(hv), 1, "finite");
+    assert_eq(f64_is_finite(hv), 1, "finite");
     return 0;
 }
 
@@ -961,7 +961,7 @@ fn test_sort_blocks() {
     var fin = 1;
     for (var i = 0; i < an; i = i + 1) {
         var p: *PvFluidParticle = a + i;
-        if (_pv_is_finite(p.position.x) == 0) { fin = 0; }
+        if (f64_is_finite(p.position.x) == 0) { fin = 0; }
     }
     assert(an == 100 && fin == 1, "the same 100 particles, every position finite");
     fl_free(ap);
@@ -1110,7 +1110,7 @@ fn test_part_d() {
     }
     assert_eq(ice.phase, 1, "slow heating melts it");
     var need: f64 = 334000.0 / 2090.0;
-    var want = _pv_as_usize(f64_ceil(need));
+    var want = f64_to_u64_sat(f64_ceil(need));
     var gap = steps - want;
     if (gap < 0) { gap = 0 - gap; }
     assert(gap <= 1 && ice.fuel == 0.0, "in L/c steps, the accumulator reset");
@@ -1153,7 +1153,7 @@ fn test_part_d() {
     for (var k3 = 0; k3 < inn; k3 = k3 + 1) {
         var u: *PvFluidParticle = iv + k3;
         var ux: f64 = u.velocity.x;
-        if (_pv_is_finite(ux) == 0 || _pv_is_finite(u.velocity.y) == 0 || _pv_is_finite(u.velocity.z) == 0) {
+        if (f64_is_finite(ux) == 0 || f64_is_finite(u.velocity.y) == 0 || f64_is_finite(u.velocity.z) == 0) {
             finite = 0;
         }
         var au: f64 = f64_abs(ux);
@@ -1183,7 +1183,7 @@ fn test_part_d() {
       "one child sits at its parent");
     fl_free(cp);
     var tait: f64 = equation_of_state_tait(1010.0, 1000.0, 10.0, 0.0);
-    assert_eq(_pv_is_finite(tait), 1, "Tait at γ = 0 is finite");
+    assert_eq(f64_is_finite(tait), 1, "Tait at γ = 0 is finite");
     var k1: f64 = kernel_poly6(0.0, 0.0);
     var k2: f64 = kernel_spiky_grad(0.0, -1.0);
     var k3: f64 = kernel_viscosity_laplacian(0.0, 0.0);
@@ -1246,16 +1246,17 @@ fn hi_cmp(ctx, a, b): i64 {
     return 0;
 }
 
-# Cyrius-only: `_pv_msort` sorts and keeps tied words in their input order, at every length up to 70.
-fn test_msort() {
-    test_group("msort_is_stable");
+# Cyrius-only: the stdlib sort the grid and `sort_by_zorder` use keeps tied words in their input order, at every length
+# up to 70.
+fn test_index_sort() {
+    test_group("index_sort_is_stable");
     var idx = fl_alloc(70 * 8);
     var tmp = fl_alloc(70 * 8);
     var bad = 0;
     for (var n = 0; n <= 70; n = n + 1) {
         # Word i: a key (i·37 mod 11) in the high half, i in the low.
         for (var i = 0; i < n; i = i + 1) { store64(idx + i * 8, (((i * 37) % 11) << 16) | i); }
-        _pv_msort(idx, n, tmp, &hi_cmp, 0);
+        if (sort_stable_words(idx, n, tmp, &hi_cmp, 0) != 0) { bad = bad + 1; }
         for (var j = 1; j < n; j = j + 1) {
             var a = load64(idx + (j - 1) * 8);
             var b = load64(idx + j * 8);
@@ -1661,7 +1662,7 @@ fn main() {
     test_sort_blocks();
     test_part_d();
     test_zorder();
-    test_msort();
+    test_index_sort();
     test_lists();
     test_layout();
     test_part_c_paths();

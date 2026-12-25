@@ -154,6 +154,29 @@ fn main() {
     }
     _pv_pool_drop(pc);
 
+    test_group("pool_gives_everything_back");
+    # Until cyrius 6.7.22 each start left its workers' thread blocks and its channels on the heap. The freelist counts
+    # live blocks only while its poison mode is on.
+    var warm = _pv_pool_new(4);
+    _pv_pool_drop(warm);
+    var poison = fl_poison_enable();
+    var pused = alloc_used();
+    var plive = fl_live_count();
+    var pheld = 0;
+    for (var r7 = 0; r7 < 25; r7 = r7 + 1) {
+        var pr = _pv_pool_new(4);
+        if (fl_live_count() > plive) { pheld = pheld + 1; }
+        _pv_par_for(pr, 0, n, &mark, &ctx);
+        _pv_pool_drop(pr);
+    }
+    var pleft = fl_live_count() - plive;
+    var pviol = fl_poison_violations();
+    poison = fl_poison_disable();
+    if (THREADS_CONCURRENT == 1 && CHAN_BLOCKING == 1) { assert_eq(pheld, 25, "each start holds freelist blocks"); }
+    assert_eq(pleft, 0, "each stop gives them all back: the records, the channels, the threads' own");
+    assert_eq(pviol, 0, "and nothing writes past one or after it is freed");
+    assert_eq(alloc_used() - pused, 0, "25 starts and stops take nothing from the bump heap");
+
     test_group("grid_thread_count_lifecycle");
     var g: PvFluidGrid;
     var tn, en = PvFluidGrid_new(10, 10, 0.1, &g);
@@ -210,7 +233,7 @@ fn main() {
     var used = alloc_used();
     for (var r2 = 0; r2 < 20; r2 = r2 + 1) { var t2, v2 = s.step(work, bn, &scfg, 0.001); }
     assert_eq(alloc_used() - used, 0, "20 more steps at 4 threads take no heap");
-    # 2.0.1: the same count keeps the pool (a restart's channels and TLS never return to the heap).
+    # 2.0.1: the same count keeps the pool.
     var kept = s.pool;
     var used2 = alloc_used();
     for (var r3 = 0; r3 < 50; r3 = r3 + 1) {

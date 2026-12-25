@@ -1,21 +1,16 @@
-# mathx.cyr — pravash's math helpers: Rust std semantics on top of the Cyrius builtins.
+# mathx.cyr — pravash's math helpers: Rust std semantics on top of the Cyrius builtins, the stdlib and ganita.
 #
 # Port plan §7.1; docs/development/port-parity.md §1–§2. Each helper mirrors one std f64 operation as rustc
 # 1.99.1 compiles it, and is pinned by tests/golden/math.tsv:
-# - min / max / clamp ignore a NaN operand as Rust does (the stdlib f64_min / f64_max ignore a NaN only as the
-#   first operand);
-# - the predicates have no public stdlib counterpart;
+# - min / max / clamp are the stdlib's f64_min / f64_max / f64_clamp, which ignore a NaN operand as Rust's do, with
+#   typed f64 parameters and results: the stdlib's return a word, and a word beside an operator is an integer;
 # - to_radians and the literal-exponent powi are Rust's exact operation order;
-# - the casts saturate as Rust's `as` does (f64_to is the i64 conversion: no saturation to i32 / u32, and a
-#   negative stays negative).
-# The transcendentals are correctly rounded (ADR 0004): exp, sin, cos, sin_cos, hypot, powf and atan2 on
-# src/crmath.cyr, ln and log10 on src/crlog.cyr (both ledger L1, with their own UPSTREAM notes), cbrt on ganita's,
-# which already is. Every class C row of tests/golden/math.tsv is 0 ulp from the correctly rounded rows
-# (tests/golden/math.cr.tsv).
-#
-# UPSTREAM(L2): cyrius:docs/development/issues/2026-11-11-f64-min-max-drop-nan-only-as-first-operand.md
-#   replace each helper with the stdlib's minNum / maxNum, predicates and saturating converts once they ship;
-#   parity: the f64::min, max, clamp, is_nan, is_finite, as_usize, as_u32 rows of tests/golden/math.tsv (class A).
+# - the transcendentals are correctly rounded (ADR 0004): ganita's `_cr` functions, the same bits on every target, and
+#   its cbrt, which always was. Every class C row of tests/golden/math.tsv is 0 ulp from the correctly rounded rows
+#   (tests/golden/math.cr.tsv).
+# The predicates (f64_is_finite, f64_is_nan), Rust's saturating casts (f64_to_i64_sat, f64_to_u32_sat, f64_to_u64_sat)
+# and the exact fmod (ganita_f64_fmod) are called where they are needed: they take and return words, which is what
+# their callers want.
 # Adapted from impetus's src/mathx.cyr (its `_im_` helpers).
 
 # π/180 as Rust folds `consts::PI / 180.0`: the double nearest, pinned by the to_radians rows.
@@ -29,48 +24,30 @@ fn _pv_bits(x): i64 {
     return x;
 }
 
-# 1 when x is NaN. Mirrors `f64::is_nan`.
-#must_use
-fn _pv_is_nan(x: f64): i64 {
-    if (x != x) { return 1; }
-    return 0;
-}
-
-# 1 when x is neither infinite nor NaN (x − x is 0 only then). Mirrors `f64::is_finite`.
-#must_use
-fn _pv_is_finite(x: f64): i64 {
-    var d: f64 = x - x;
-    if (d == 0.0) { return 1; }
-    return 0;
-}
-
 # The smaller of x and y, ignoring a NaN operand (NaN only when both are). Equal operands, +0 and −0 included,
 # give y, as rustc 1.99.1's `x.min(y)` does. Mirrors `f64::min`.
 #must_use
+#inline
 fn _pv_min(x: f64, y: f64): f64 {
-    if (x != x) { return y; }
-    if (y != y) { return x; }
-    if (x < y) { return x; }
-    return y;
+    var r: f64 = f64_min(x, y);
+    return r;
 }
 
 # The larger of x and y, ignoring a NaN operand (NaN only when both are). Equal operands give y. Mirrors
 # `f64::max`.
 #must_use
+#inline
 fn _pv_max(x: f64, y: f64): f64 {
-    if (x != x) { return y; }
-    if (y != y) { return x; }
-    if (x > y) { return x; }
-    return y;
+    var r: f64 = f64_max(x, y);
+    return r;
 }
 
 # x restricted to [lo, hi]: lo when x < lo, hi when x > hi, else x (a NaN x stays NaN). Rust panics on lo > hi
 # or a NaN bound; every caller passes valid bounds. Mirrors `f64::clamp`.
 #must_use
+#inline
 fn _pv_clamp(x: f64, lo: f64, hi: f64): f64 {
-    var r: f64 = x;
-    if (r < lo) { r = lo; }
-    if (r > hi) { r = hi; }
+    var r: f64 = f64_clamp(x, lo, hi);
     return r;
 }
 
@@ -97,73 +74,31 @@ fn _pv_powi8(x: f64): f64 {
     return r;
 }
 
-# `x as i32`: toward zero, saturating at i32::MIN / i32::MAX, NaN → 0. The result as a sign-extended word.
-#must_use
-fn _pv_as_i32(x: f64): i64 {
-    if (x != x) { return 0; }
-    if (x >= 2147483647.0) { return 2147483647; }
-    if (x <= -2147483648.0) { return 0 - 2147483648; }
-    return f64_to(x);
-}
-
-# `x as i64`: toward zero, saturating at i64::MIN / i64::MAX, NaN → 0 (hisab 3.4.1's `_sh_cell_coord` cast).
-#must_use
-fn _pv_as_i64(x: f64): i64 {
-    if (x != x) { return 0; }
-    if (x >= 9223372036854775808.0) { return 9223372036854775807; }
-    var lo: f64 = -9223372036854775808.0;
-    if (x <= lo) { return 0 - 9223372036854775807 - 1; }
-    return f64_to(x);
-}
-
-# `x as u32`: toward zero, saturating at 0 and u32::MAX, NaN → 0.
-#must_use
-fn _pv_as_u32(x: f64): i64 {
-    if (x != x) { return 0; }
-    if (x <= 0.0) { return 0; }
-    if (x >= 4294967295.0) { return 4294967295; }
-    return f64_to(x);
-}
-
-# `x as usize` on a 64-bit target: toward zero, saturating at 0 and u64::MAX, NaN → 0. The result is the 64-bit
-# word, so a value at or above 2^63 reads negative as an i64.
-#must_use
-fn _pv_as_usize(x: f64): i64 {
-    if (x != x) { return 0; }
-    if (x <= 0.0) { return 0; }
-    if (x >= 18446744073709551616.0) { return 0 - 1; }
-    if (x >= 9223372036854775808.0) {
-        var hi: f64 = x - 9223372036854775808.0;
-        return f64_to(hi) | 0x8000000000000000;
-    }
-    return f64_to(x);
-}
-
-# e^x, correctly rounded (src/crmath.cyr). Stands for `f64::exp`.
+# e^x, correctly rounded (ganita). Stands for `f64::exp`.
 #must_use
 fn _pv_exp(x: f64): f64 {
-    var r: f64 = _pv_cr_exp(x);
+    var r: f64 = ganita_f64_exp_cr(x);
     return r;
 }
 
-# ln x, correctly rounded (src/crlog.cyr). Stands for `f64::ln`.
+# ln x, correctly rounded (ganita). Stands for `f64::ln`.
 #must_use
 fn _pv_ln(x: f64): f64 {
-    var r: f64 = _pv_cr_ln(x);
+    var r: f64 = ganita_f64_ln_cr(x);
     return r;
 }
 
-# log₁₀ x, correctly rounded (src/crlog.cyr); log10(10^k) = k exactly for k = 0 … 22. Stands for `f64::log10`.
+# log₁₀ x, correctly rounded (ganita); log10(10^k) = k exactly for k = 0 … 22. Stands for `f64::log10`.
 #must_use
 fn _pv_log10(x: f64): f64 {
-    var r: f64 = _pv_cr_log10(x);
+    var r: f64 = ganita_f64_log10_cr(x);
     return r;
 }
 
-# x^y, correctly rounded (src/crmath.cyr), C99 Annex F's specials. Stands for `f64::powf`.
+# x^y, correctly rounded (ganita), C99 Annex F's specials. Stands for `f64::powf`.
 #must_use
 fn _pv_powf(x: f64, y: f64): f64 {
-    var r: f64 = _pv_cr_pow(x, y);
+    var r: f64 = ganita_f64_pow_cr(x, y);
     return r;
 }
 
@@ -175,99 +110,42 @@ fn _pv_cbrt(x: f64): f64 {
     return r;
 }
 
-# √(x² + y²), correctly rounded (src/crmath.cyr), without overflow or underflow in the squares. Stands for
+# √(x² + y²), correctly rounded (ganita), without overflow or underflow in the squares. Stands for
 # `f64::hypot`.
 #must_use
 fn _pv_hypot(x: f64, y: f64): f64 {
-    var r: f64 = _pv_cr_hypot(x, y);
+    var r: f64 = ganita_f64_hypot_cr(x, y);
     return r;
 }
 
-# (sin x, cos x), each correctly rounded (src/crmath.cyr). Stands for `f64::sin_cos`, which is Rust's
+# (sin x, cos x), each correctly rounded (ganita). Stands for `f64::sin_cos`, which is Rust's
 # (x.sin(), x.cos()). Read as `var s, c = _pv_sin_cos(x);` and bind each to an f64 local.
 #must_use
 fn _pv_sin_cos(x: f64) {
-    var s, c = _pv_cr_sin_cos(x);
+    var s, c = ganita_f64_sincos_cr(x);
     var sv: f64 = s;
     var cv: f64 = c;
     return (sv, cv);
 }
 
-# sin x, correctly rounded (src/crmath.cyr). Stands for `f64::sin`.
+# sin x, correctly rounded (ganita). Stands for `f64::sin`.
 #must_use
 fn _pv_sin(x: f64): f64 {
-    var r: f64 = _pv_cr_sin(x);
+    var r: f64 = ganita_f64_sin_cr(x);
     return r;
 }
 
-# cos x, correctly rounded (src/crmath.cyr). Stands for `f64::cos`.
+# cos x, correctly rounded (ganita). Stands for `f64::cos`.
 #must_use
 fn _pv_cos(x: f64): f64 {
-    var r: f64 = _pv_cr_cos(x);
+    var r: f64 = ganita_f64_cos_cr(x);
     return r;
 }
 
-# The angle of (x, y) in [−π, π], correctly rounded (src/crmath.cyr), C99 Annex F's specials and signs of zero
+# The angle of (x, y) in [−π, π], correctly rounded (ganita), C99 Annex F's specials and signs of zero
 # included. Stands for `y.atan2(x)`.
 #must_use
 fn _pv_atan2(y: f64, x: f64): f64 {
-    var r: f64 = _pv_cr_atan2(y, x);
+    var r: f64 = ganita_f64_atan2_cr(y, x);
     return r;
-}
-
-# x mod y, exact, with the sign of x: C's fmod, which Rust's `%` on f64 lowers to. Invalid (y = ±0, x = ±∞) gives
-# x's NaN quieted when x is one, else the default NaN 0xFFF8000000000000 (glibc's bits); a NaN y is y quieted;
-# |x| < |y| gives x, and a zero remainder x's signed zero. Integer bit operations only (fdlibm's e_fmod shape:
-# shift-subtract once per binade of exponent gap, then renormalise), so the bits are the same on every target.
-# Transcribed from hisab 3.4.1's `f64_fmod`, which is exact (its CHANGELOG 3.4.0: an exact rational reference and
-# glibc 2.44 over 18,400 pairs). Stands for `x % y` (the periodic grid sampler).
-#
-# UPSTREAM(L14): ganita:docs/development/issues/2026-11-11-no-fmod.md
-#   replace with ganita's fmod once it ships (hisab's is test-scope here); parity: the f64::rem rows of
-#   tests/golden/math.tsv (class A) and the periodic FluidGrid::step rows of tests/golden/grid.tsv.
-#must_use
-fn _pv_fmod(x, y) {
-    var hy = y & 0x7FFFFFFFFFFFFFFF;
-    var sx = x & 0x8000000000000000;
-    var hx = x & 0x7FFFFFFFFFFFFFFF;
-    if (hy == 0) {
-        if (hx > 0x7FF0000000000000) { return x | 0x0008000000000000; }
-        return 0xFFF8000000000000;
-    }
-    if (hx >= 0x7FF0000000000000 || hy > 0x7FF0000000000000) {
-        if (hx > 0x7FF0000000000000) { return x | 0x0008000000000000; }
-        if (hy > 0x7FF0000000000000) { return y | 0x0008000000000000; }
-        return 0xFFF8000000000000;
-    }
-    if (hx < hy) { return x; }
-    var ex = hx >> 52;
-    var mx = hx & 0x000FFFFFFFFFFFFF;
-    if (ex == 0) { ex = 1; } else { mx = mx | 0x0010000000000000; }
-    var ey = hy >> 52;
-    var my = hy & 0x000FFFFFFFFFFFFF;
-    if (ey == 0) {
-        ey = 1;
-        while (my < 0x0010000000000000) {
-            my = my << 1;
-            ey = ey - 1;
-        }
-    } else {
-        my = my | 0x0010000000000000;
-    }
-    var n = ex - ey;
-    var t = 0;
-    while (n > 0) {
-        t = mx - my;
-        mx = (t + (my & (0 - (t >> 63)))) << 1;
-        n = n - 1;
-    }
-    t = mx - my;
-    mx = t + (my & (0 - (t >> 63)));
-    if (mx == 0) { return sx; }
-    while (mx < 0x0010000000000000) {
-        mx = mx << 1;
-        ey = ey - 1;
-    }
-    if (ey >= 1) { return sx | (ey << 52) | (mx & 0x000FFFFFFFFFFFFF); }
-    return sx | (mx >> (1 - ey));
 }

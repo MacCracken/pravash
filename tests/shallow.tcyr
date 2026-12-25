@@ -10,8 +10,8 @@
 # - Rust's per-cell assertion loops count the failing cells into one check;
 # - `capacity()` is the scratch column's `cap`, and its storage pointer is checked not to move either;
 # - serde_json is `to_json` / `PvShallowWater_from_json`; `&mut [f64]` is (pointer, count).
-# One Cyrius-only group, `sw_layout_matches_column_offsets`, pins the record layout that src/shallow.cyr's
-# `_pv_sw_col` offsets assume.
+# The Cyrius-only groups come after the ported ones. One of them, `sw_layout_matches_column_offsets`, pins the record
+# layout that src/shallow.cyr's `_pv_sw_col` offsets assume.
 
 include "tests/lib.cyr"
 
@@ -75,7 +75,7 @@ fn fill_rect(p, nx, x0, x1, y0, y1, v: f64) {
 fn all_finite(p, n): i64 {
     for (var i = 0; i < n; i = i + 1) {
         var x: f64 = load64(p + i * 8);
-        if (_pv_is_finite(x) == 0) { return 0; }
+        if (f64_is_finite(x) == 0) { return 0; }
     }
     return 1;
 }
@@ -746,7 +746,7 @@ fn test_audit_waves() {
     var bad = 0;
     for (var i = 0; i < sw.height.len; i = i + 1) {
         var h: f64 = sw.height.get_f(i);
-        if (_pv_is_finite(h) == 1 && h >= 0.0) {} else { bad = bad + 1; }
+        if (f64_is_finite(h) == 1 && h >= 0.0) {} else { bad = bad + 1; }
     }
     assert_eq(bad, 0, "every height finite and ≥ 0");
     var d: f64 = sw.depth_at(25, 1);
@@ -839,6 +839,372 @@ fn test_audit_state() {
     return 0;
 }
 
+# ── Cyrius-only: water that runs downhill (ADR 0002 #30, #31) ───────────────────────
+
+# A sheet `depth` deep at rest on a bed that falls by `slope` per unit length towards greater x, into *sw (`fresh`'s
+# result). A negative slope falls the other way.
+fn sheet_on_slope(sw: *PvShallowWater, nx, ny, dx: f64, slope: f64, depth: f64): i64 {
+    if (fresh(sw, nx, ny, dx, 0.0) == 0) { return 0; }
+    for (var y = 0; y < ny; y = y + 1) {
+        for (var x = 0; x < nx; x = x + 1) {
+            var left: f64 = f64_from(nx - 1 - x);
+            var z: f64 = (slope * dx) * left;
+            sw.ground.set_f(y * nx + x, z);
+            sw.height.set_f(y * nx + x, z + depth);
+        }
+    }
+    return 1;
+}
+
+# The speed of a 50 mm sheet after 1.5 s down `slope`, Manning's n 0.05, the breaking defaults, 4.4 m from the upper
+# wall and 1.6 m from the lower one, further than either has made itself felt; NaN when a step fails.
+fn sheet_speed(slope: f64, riemann): f64 {
+    var sw: PvShallowWater;
+    var nan: f64 = PV_F64_NAN;
+    if (sheet_on_slope(&sw, 300, 3, 0.02, slope, 0.05) == 0) { return nan; }
+    sw.damping = 1.0;
+    sw.use_riemann = riemann;
+    sw.manning_n.fill_f(0.05);
+    var bad = steps(&sw, 750, 0.002);
+    var v: f64 = sw.vx.get_f(300 + 220);
+    PvShallowWater_drop(&sw);
+    if (bad != 0) { return nan; }
+    return v;
+}
+
+# A steep bed is no front: a cell breaks where the surface and the depth are both steep.
+fn test_steep_bed() {
+    var sw: PvShallowWater;
+
+    test_group("a_steep_bed_is_not_a_front");
+    for (var way = 0; way < 2; way = way + 1) {
+        var slope: f64 = 1.2;
+        if (way == 1) { slope = -1.2; }
+        assert_eq(sheet_on_slope(&sw, 20, 6, 0.02, slope, 0.05), 1, "new");
+        var n = 0;
+        for (var y = 1; y < 5; y = y + 1) {
+            for (var x = 1; x < 19; x = x + 1) { n = n + sw.is_breaking(x, y); }
+        }
+        assert_eq(n, 0, "an even sheet on a slope of 1.2 breaks nowhere");
+        # The last of the water is no front either. With the dry cell's surface counted as its own, the surface there
+        # has half the bed's slope, 0.6.
+        fill_rect(sw.height.data, sw.nx, 10, 20, 0, 6, -1.0);
+        assert_eq(sw.is_wet(9, 3), 1, "the edge cell is wet");
+        assert_eq(sw.is_wet(10, 3), 0, "and its neighbour dry");
+        assert_eq(sw.is_breaking(9, 3), 0, "a dry neighbour counts as the cell's own depth");
+        PvShallowWater_drop(&sw);
+    }
+
+    # The same sheet with the slope along y, which the difference in the other direction sees.
+    assert_eq(fresh(&sw, 6, 20, 0.02, 0.0), 1, "new");
+    for (var i = 0; i < 120; i = i + 1) {
+        var fy: f64 = f64_from(i / 6);
+        var z: f64 = 0.016 * fy;
+        sw.ground.set_f(i, z);
+        sw.height.set_f(i, z + 0.05);
+    }
+    var ny = 0;
+    for (var y = 1; y < 19; y = y + 1) { ny = ny + sw.is_breaking(3, y); }
+    assert_eq(ny, 0, "nor does one on a slope along y");
+    # Four times the depth from row 10 on: a front that runs down the slope.
+    for (var i = 60; i < 120; i = i + 1) { sw.height.set_f(i, sw.height.get_f(i) + 0.15); }
+    assert_eq(sw.is_breaking(3, 9), 1, "a front on the slope breaks, before the step");
+    assert_eq(sw.is_breaking(3, 10), 1, "and behind it");
+    assert_eq(sw.is_breaking(3, 14), 0, "but not where the sheet is even again");
+    PvShallowWater_drop(&sw);
+
+    # A level pond over a bed as steep: the depth varies, the surface doesn't.
+    assert_eq(sheet_on_slope(&sw, 20, 6, 0.02, 0.8, 0.0), 1, "new");
+    sw.height.fill_f(1.0);
+    assert_eq(sw.is_breaking(10, 3), 0, "a level pond over a steep bed doesn't break");
+    PvShallowWater_drop(&sw);
+
+    test_group("a_sheet_on_a_steep_slope_keeps_mannings_speed");
+    # Manning's h^(2/3)·√S / n for 50 mm and n 0.05, a slope on each side of the breaking threshold 0.5.
+    for (var riemann = 0; riemann < 2; riemann = riemann + 1) {
+        var v49: f64 = sheet_speed(0.49, riemann);
+        var v51: f64 = sheet_speed(0.51, riemann);
+        var v80: f64 = sheet_speed(0.8, riemann);
+        assert(near(v49, 1.900, 0.25 * 1.900) == 1, "slope 0.49: within 25 % of Manning's 1.900 m/s");
+        assert(near(v51, 1.938, 0.25 * 1.938) == 1, "slope 0.51: within 25 % of 1.938");
+        assert(near(v80, 2.428, 0.25 * 2.428) == 1, "slope 0.80: within 25 % of 2.428");
+        assert(v51 > v49 && v80 > v51, "a steeper bed runs faster");
+    }
+    return 0;
+}
+
+# The volume after `seconds` at a CFL factor of 0.4 over that at the start, for a 60 mm sheet on 50 × 5 cells of 2 m
+# with Manning's n 0.03 and no other damping; NaN when a step fails or the time isn't reached in 20,000 of them.
+fn draining_ratio(slope: f64, seconds: f64, riemann, dispersion: f64, green): f64 {
+    var sw: PvShallowWater;
+    var nan: f64 = PV_F64_NAN;
+    if (sheet_on_slope(&sw, 50, 5, 2.0, slope, 0.06) == 0) { return nan; }
+    sw.damping = 1.0;
+    sw.manning_n.fill_f(0.03);
+    sw.use_riemann = riemann;
+    sw.dispersion_coeff = dispersion;
+    sw.use_green_naghdi = green;
+    var v0: f64 = sw.interior_volume();
+    var t: f64 = 0.0;
+    var bad = 0;
+    for (var k = 0; k < 20000 && t < seconds && bad == 0; k = k + 1) {
+        var dt: f64 = sw.cfl_dt(0.4);
+        dt = _pv_min(dt, 1.0);
+        bad = steps(&sw, 1, dt);
+        t = t + dt;
+    }
+    if (t < seconds) { bad = 1; }
+    var v1: f64 = sw.interior_volume();
+    PvShallowWater_drop(&sw);
+    if (bad != 0) { return nan; }
+    return v1 / v0;
+}
+
+# Closed walls and no source: the volume stays, whatever drains.
+fn test_draining() {
+    var sw: PvShallowWater;
+    var one: f64 = 1.0;
+
+    test_group("a_dry_cell_gives_no_water");
+    # A metre of water that moves away from dry cells: towards greater x, smaller x, greater y, smaller y.
+    for (var way = 0; way < 4; way = way + 1) {
+        for (var riemann = 0; riemann < 2; riemann = riemann + 1) {
+            assert_eq(fresh(&sw, 9, 9, 1.0, 0.0), 1, "new");
+            sw.use_riemann = riemann;
+            var v: f64 = 2.0;
+            if (way == 1 || way == 3) { v = -2.0; }
+            var field = sw.vx.data;
+            if (way >= 2) { field = sw.vy.data; }
+            var x0 = 0;
+            var x1 = 9;
+            var y0 = 0;
+            var y1 = 9;
+            if (way == 0) { x0 = 4; }
+            if (way == 1) { x1 = 5; }
+            if (way == 2) { y0 = 4; }
+            if (way == 3) { y1 = 5; }
+            fill_rect(sw.height.data, 9, x0, x1, y0, y1, 1.0);
+            fill_rect(field, 9, x0, x1, y0, y1, v);
+            assert_eq(step_err(&sw, 0.001), PV_ERR_NONE, "step");
+            var vol: f64 = sw.interior_volume();
+            assert(near(vol, 28.0, 0.000000000001) == 1, "the 28 m³ are 28 m³ after the step");
+            PvShallowWater_drop(&sw);
+        }
+    }
+
+    test_group("a_cell_gives_all_it_holds_and_no_more");
+    # One wet cell whose flux asks for six times its water (the convection turns its 4 m/s into −12): all of it goes
+    # left.
+    assert_eq(fresh(&sw, 7, 5, 1.0, 0.0), 1, "new");
+    sw.gravity = 0.000000000001;
+    sw.damping = 1.0;
+    sw.height.set_f(idx(&sw, 3, 2), 1.0);
+    sw.vx.set_f(idx(&sw, 3, 2), 4.0);
+    assert_eq(step_err(&sw, 1.0), PV_ERR_NONE, "step");
+    assert(near(sw.vx.get_f(idx(&sw, 3, 2)), -12.0, 0.000000001) == 1, "the velocity it leaves with");
+    assert(near(sw.height.get_f(idx(&sw, 3, 2)), 0.0, 0.000000000001) == 1, "the cell is empty");
+    assert(near(sw.height.get_f(idx(&sw, 2, 2)), 1.0, 0.000000000001) == 1, "its neighbour has the metre");
+    PvShallowWater_drop(&sw);
+
+    # What the scratch fields held before a step doesn't count: two draining sheets, one with its scratch written over.
+    var sx: PvShallowWater;
+    assert_eq(sheet_on_slope(&sw, 12, 5, 2.0, 0.2, 0.001), 1, "new");
+    assert_eq(sheet_on_slope(&sx, 12, 5, 2.0, 0.2, 0.001), 1, "new");
+    for (var k = 0; k < 5; k = k + 1) {
+        sx.scratch_vx.fill_f(7.0);
+        sx.scratch_vy.fill_f(7.0);
+        sx.scratch_h.fill_f(7.0);
+        sx.scratch_lap.fill_f(7.0);
+        assert_eq(step_err(&sw, 0.5), PV_ERR_NONE, "step");
+        assert_eq(step_err(&sx, 0.5), PV_ERR_NONE, "step");
+    }
+    var other = 0;
+    for (var i = 0; i < 60; i = i + 1) {
+        if (load64(sw.height.data + i * 8) != load64(sx.height.data + i * 8)) { other = other + 1; }
+    }
+    assert_eq(other, 0, "the same heights, whatever the scratch fields held");
+    PvShallowWater_drop(&sw);
+    PvShallowWater_drop(&sx);
+
+    test_group("a_draining_slope_keeps_its_volume");
+    for (var riemann = 0; riemann < 2; riemann = riemann + 1) {
+        assert(near(draining_ratio(0.05, 1200.0, riemann, 0.0, 0), one, 0.000000001) == 1, "5 %, 1,200 s");
+        assert(near(draining_ratio(-0.05, 1200.0, riemann, 0.0, 0), one, 0.000000001) == 1, "5 % the other way");
+        assert(near(draining_ratio(0.2, 600.0, riemann, 0.0, 0), one, 0.000000001) == 1, "20 %, 600 s");
+        assert(near(draining_ratio(0.05, 300.0, riemann, 0.3333333333333333, 0), one, 0.000000001) == 1,
+          "with Peregrine's dispersion");
+        assert(near(draining_ratio(0.05, 300.0, riemann, 0.3333333333333333, 1), one, 0.000000001) == 1,
+          "with Green–Naghdi's");
+    }
+
+    test_group("an_overflowing_flux_still_diverges");
+    # A depth and a speed of 10^200 are finite and their product isn't: no limit makes a number of that.
+    assert_eq(fresh(&sw, 7, 5, 1.0, 0.0), 1, "new");
+    sw.damping = 1.0;
+    var huge: f64 = 0x6974E718D7D7625A;
+    fill_rect(sw.height.data, 7, 0, 4, 0, 5, huge);
+    fill_rect(sw.vx.data, 7, 0, 4, 0, 5, huge);
+    assert_eq(step_err(&sw, 0.000000000001), PV_ERR_DIVERGED, "the step says so");
+    PvShallowWater_drop(&sw);
+    return 0;
+}
+
+# ── Cyrius-only: a surface below its ground (ADR 0002 #31) ──────────────────────────
+
+# 1 when the two states' heights and velocities are the same bits.
+fn same_state(a: *PvShallowWater, b: *PvShallowWater): i64 {
+    if (a.height.len != b.height.len) { return 0; }
+    var n = a.height.len * 8;
+    if (memeq(a.height.data, b.height.data, n) == 0) { return 0; }
+    if (memeq(a.vx.data, b.vx.data, n) == 0) { return 0; }
+    return memeq(a.vy.data, b.vy.data, n);
+}
+
+# Half a metre of water over a shelf 1 m high in a 9 × 5 basin of 1 m cells, on x = 1 to 3 and 5 to 7 and y = 1 to 3,
+# into *sw (`fresh`'s result): it lies beside all four walls. The dry cells, x = 4 between the two sheets and the ring,
+# have their surface at `low`.
+fn water_on_a_shelf(sw: *PvShallowWater, low: f64, riemann): i64 {
+    if (fresh(sw, 9, 5, 1.0, low) == 0) { return 0; }
+    sw.damping = 1.0;
+    sw.use_riemann = riemann;
+    sw.ground.fill_f(1.0);
+    fill_rect(sw.height.data, 9, 1, 4, 1, 4, 1.5);
+    fill_rect(sw.height.data, 9, 5, 8, 1, 4, 1.5);
+    return 1;
+}
+
+var _seed = 2654435761;   # of the random basins
+
+# A random integer in 0..n.
+fn rnd(n): i64 {
+    _seed = _seed * 6364136223846793005 + 1442695040888963407;
+    return ((_seed >> 33) & 0x3FFFFFFF) % n;
+}
+
+# A random number in [a, b), in steps of (b − a) / 2^20.
+fn rnd_f(a: f64, b: f64): f64 {
+    var k: f64 = f64_from(rnd(1048576));
+    return a + ((b - a) * (k / 1048576.0));
+}
+
+# A basin of up to 12 × 12 cells into *sw (`fresh`'s result): a level, rough, sloping or stepped bed, three cells of
+# five wet, a third of the cells with their surface up to 3 m below their ground, velocities of up to 5 m/s, Manning's n
+# on a third of the cells, and dispersion in a third of the basins.
+fn random_basin(sw: *PvShallowWater): i64 {
+    var nx = 3 + rnd(10);
+    var ny = 3 + rnd(10);
+    if (fresh(sw, nx, ny, rnd_f(0.05, 5.0), 0.0) == 0) { return 0; }
+    var bed = rnd(4);
+    var rise: f64 = rnd_f(0.0, 3.0);
+    var sx: f64 = rnd_f(-0.5, 0.5);
+    var sy: f64 = rnd_f(-0.5, 0.5);
+    var fast: f64 = rnd_f(0.0, 5.0);
+    for (var y = 0; y < ny; y = y + 1) {
+        for (var x = 0; x < nx; x = x + 1) {
+            var i = y * nx + x;
+            var z: f64 = 0.0;
+            if (bed == 1) { z = rnd_f(0.0, rise); }
+            if (bed == 2) { z = ((f64_from(x) * sx) + (f64_from(y) * sy)) * sw.dx; }
+            if (bed == 3 && rnd(3) == 0) { z = rise; }
+            var h: f64 = 0.0;
+            if (rnd(5) < 3) { h = rnd_f(0.0, 2.0); }
+            if (rnd(3) == 0) { h = rnd_f(-3.0, 0.0); }
+            sw.ground.set_f(i, z);
+            sw.height.set_f(i, z + h);
+            sw.vx.set_f(i, rnd_f(-fast, fast));
+            sw.vy.set_f(i, rnd_f(-fast, fast));
+            if (rnd(3) == 0) { sw.manning_n.set_f(i, rnd_f(0.0, 0.1)); }
+        }
+    }
+    sw.damping = 1.0;
+    if (rnd(3) == 0) {
+        sw.dispersion_coeff = 0.3333333333333333;
+        sw.use_green_naghdi = rnd(2);
+    }
+    return 1;
+}
+
+# The number of `n` random basins whose volume a step changes by more than 1e-10 of it, or in which a step fails, in
+# three steps each: of `cfl_dt(0.25)` with `use_riemann`, of 0.01 to 100 times `cfl_dt(1)` on the default path.
+fn leaking_basins(n, riemann): i64 {
+    var sw: PvShallowWater;
+    var bad = 0;
+    for (var k = 0; k < n; k = k + 1) {
+        if (random_basin(&sw) == 0) { return n; }
+        sw.use_riemann = riemann;
+        var factor: f64 = 0.25;
+        if (riemann == 0) {
+            factor = rnd_f(0.01, 1.0);
+            if (rnd(2) == 0) { factor = factor * 100.0; }
+        }
+        var leaks = 0;
+        for (var s = 0; s < 3; s = s + 1) {
+            var v0: f64 = sw.interior_volume();
+            var dt: f64 = sw.cfl_dt(factor);
+            dt = _pv_min(dt, 1.0);
+            if (step_err(&sw, dt) != PV_ERR_NONE) { leaks = 1; }
+            var v1: f64 = sw.interior_volume();
+            var tol: f64 = (v0 + (sw.dx * sw.dx)) * 0.0000000001;
+            if (near(v1, v0, tol) == 0) { leaks = 1; }
+        }
+        bad = bad + leaks;
+        PvShallowWater_drop(&sw);
+    }
+    return bad;
+}
+
+# `new` sets every surface to the water's height, and a ground raised after it can rise above that. Such a cell is
+# dry: what flows onto it stays, and how far below the ground its surface lies has no part in the step.
+fn test_sunken_surface() {
+    var sw: PvShallowWater;
+    var sx: PvShallowWater;
+    var one: f64 = 1.0;
+    var half: f64 = 0.5;
+
+    test_group("water_that_flows_onto_a_raised_bed_is_kept");
+    # test_dry_cells_zero_velocity's scene: 36 cells of 0.1 m hold a metre of water, 0.36 m³, that moves at 1 m/s
+    # towards a bed raised to 2 m.
+    for (var riemann = 0; riemann < 2; riemann = riemann + 1) {
+        assert_eq(fresh(&sw, 20, 6, 0.1, 1.0), 1, "new");
+        sw.damping = 1.0;
+        sw.use_riemann = riemann;
+        fill_rect(sw.ground.data, 20, 10, 20, 0, 6, 2.0);
+        sw.vx.fill_f(one);
+        sw.vy.fill_f(half);
+        assert(near(sw.interior_volume(), 0.36, 0.000000000001) == 1, "0.36 m³ to begin with");
+        assert_eq(step_err(&sw, 0.001), PV_ERR_NONE, "step");
+        assert(near(sw.interior_volume(), 0.36, 0.000000000001) == 1, "0.36 m³ after a step");
+        if (riemann == 0) {
+            # Half of 1 m²/s through a face for 1 ms, onto 0.1 m: 5 mm.
+            assert(near(sw.height.get_f(idx(&sw, 10, 2)), 2.005, 0.000000000001) == 1, "5 mm on the raised bed");
+        }
+        assert_eq(steps(&sw, 100, 0.001), 0, "100 more");
+        assert(near(sw.interior_volume(), 0.36, 0.000000000001) == 1, "0.36 m³ after 101");
+        PvShallowWater_drop(&sw);
+    }
+
+    test_group("a_dry_surface_below_its_ground_is_at_its_ground");
+    for (var riemann = 0; riemann < 2; riemann = riemann + 1) {
+        assert_eq(water_on_a_shelf(&sw, 1.0, riemann), 1, "dry surfaces at the shelf's height");
+        assert_eq(water_on_a_shelf(&sx, 0.0, riemann), 1, "and a metre below it");
+        assert_eq(step_err(&sw, 0.001), PV_ERR_NONE, "step");
+        assert_eq(step_err(&sx, 0.001), PV_ERR_NONE, "step");
+        assert_eq(same_state(&sw, &sx), 1, "one step: the same bits");
+        if (riemann == 0) {
+            # The surface falls by 0.5 m over two cells: 9.81 · 0.5 / 2 · 1 ms.
+            assert(near(sx.vx.get_f(idx(&sx, 3, 2)), 0.0024525, 0.000000000001) == 1, "the water's edge at x = 3");
+            assert(near(sx.vx.get_f(idx(&sx, 1, 2)), -0.0024525, 0.000000000001) == 1, "and at x = 1");
+        }
+        PvShallowWater_drop(&sw);
+        PvShallowWater_drop(&sx);
+    }
+
+    test_group("random_basins_keep_their_volume");
+    assert_eq(leaking_basins(2000, 0), 0, "the default path, whatever dt is");
+    assert_eq(leaking_basins(2000, 1), 0, "use_riemann, at cfl_dt(0.25)");
+    return 0;
+}
+
 # ── Cyrius-only: the record layout ──────────────────────────────────────────────────
 
 # Column k's storage pointer through `_pv_sw_col`'s byte offsets.
@@ -904,6 +1270,9 @@ fn main() {
     test_terrain();
     test_audit_waves();
     test_audit_state();
+    test_steep_bed();
+    test_draining();
+    test_sunken_surface();
     test_layout();
     test_hardening();
     return assert_summary();

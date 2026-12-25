@@ -47,10 +47,10 @@ var PV_FLUID_MATERIAL_LAVA: PvFluidMaterial = PvFluidMaterial { PV_FLUID_MATERIA
 #must_use
 fn PvFluidMaterial_custom(density: f64, viscosity: f64, surface_tension: f64, speed_of_sound: f64,
   out: *PvFluidMaterial): Result {
-    if (_pv_is_finite(density) == 0 || density <= 0.0) { return Err(PV_ERR_INVALID_DENSITY); }
-    if (_pv_is_finite(viscosity) == 0 || viscosity < 0.0) { return Err(PV_ERR_INVALID_VISCOSITY); }
-    if (_pv_is_finite(surface_tension) == 0 || surface_tension < 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
-    if (_pv_is_finite(speed_of_sound) == 0 || speed_of_sound <= 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (f64_is_finite(density) == 0 || density <= 0.0) { return Err(PV_ERR_INVALID_DENSITY); }
+    if (f64_is_finite(viscosity) == 0 || viscosity < 0.0) { return Err(PV_ERR_INVALID_VISCOSITY); }
+    if (f64_is_finite(surface_tension) == 0 || surface_tension < 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (f64_is_finite(speed_of_sound) == 0 || speed_of_sound <= 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
     out.density = density;
     out.viscosity = viscosity;
     out.surface_tension = surface_tension;
@@ -166,6 +166,11 @@ impl PvFluidParticle {
 
 # ── FluidConfig ─────────────────────────────────────────────────────────────────────
 
+# Standard gravity (m/s²), exact by convention (3rd CGPM, 1901). Cyrius-only: pravash's own defaults and its two bridge
+# formulas have Rust 1.3.0's 9.81, 3.4e-4 above it. For results that agree with a library on 9.80665, set the config's
+# or the solver's `gravity` from this.
+const PV_STANDARD_GRAVITY = 9.80665;
+
 # Simulation configuration. Mirrors `FluidConfig`: the timestep (s), gravity, the SPH smoothing radius, the gas
 # constant of the equation of state, the rest density, the domain's corners, and the boundary damping (the velocity
 # kept on a wall collision, 0–1).
@@ -180,8 +185,8 @@ struct PvFluidConfig {
     boundary_damping: f64;
 }
 
-# The default 2D water simulation: dt 0.001, gravity (0, −9.81, 0), h 0.05, gas constant 2000, water's rest
-# density, the unit square (z = 0) and damping 0.5. Mirrors `FluidConfig::water_2d`.
+# The default 2D water simulation: dt 0.001, gravity (0, −9.81, 0) (Rust 1.3.0's, not PV_STANDARD_GRAVITY), h 0.05,
+# gas constant 2000, water's rest density, the unit square (z = 0) and damping 0.5. Mirrors `FluidConfig::water_2d`.
 #must_use
 fn PvFluidConfig_water_2d(): PvFluidConfig {
     var c: PvFluidConfig;
@@ -205,13 +210,13 @@ impl PvFluidConfig {
     #must_use
     fn validate(self): Result {
         var dt: f64 = self.dt;
-        if (_pv_is_finite(dt) == 0 || dt <= 0.0) { return Err(PV_ERR_INVALID_TIMESTEP); }
+        if (f64_is_finite(dt) == 0 || dt <= 0.0) { return Err(PV_ERR_INVALID_TIMESTEP); }
         var h: f64 = self.smoothing_radius;
-        if (_pv_is_finite(h) == 0 || h <= 0.0) { return Err(PV_ERR_INVALID_SMOOTHING_RADIUS); }
+        if (f64_is_finite(h) == 0 || h <= 0.0) { return Err(PV_ERR_INVALID_SMOOTHING_RADIUS); }
         var rho: f64 = self.rest_density;
-        if (_pv_is_finite(rho) == 0 || rho <= 0.0) { return Err(PV_ERR_INVALID_DENSITY); }
+        if (f64_is_finite(rho) == 0 || rho <= 0.0) { return Err(PV_ERR_INVALID_DENSITY); }
         var k: f64 = self.gas_constant;
-        if (_pv_is_finite(k) == 0 || k <= 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
+        if (f64_is_finite(k) == 0 || k <= 0.0) { return Err(PV_ERR_INVALID_PARAMETER); }
         var bd: f64 = self.boundary_damping;
         if (bd >= 0.0 && bd <= 1.0) {} else { return Err(PV_ERR_INVALID_PARAMETER); }
         if (self.gravity.is_finite() == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
@@ -235,7 +240,7 @@ impl PvFluidConfig {
         var dx: f64 = self.smoothing_radius;
         var av: f64 = f64_abs(max_velocity);
         var cfl: f64 = (av * self.dt) / dx;
-        if (_pv_is_finite(cfl) == 0 || cfl > 1.0) { return Err(PV_ERR_CFL_VIOLATION); }
+        if (f64_is_finite(cfl) == 0 || cfl > 1.0) { return Err(PV_ERR_CFL_VIOLATION); }
         return Ok(0);
     }
 }

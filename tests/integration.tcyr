@@ -32,7 +32,7 @@ fn sph_run(ps: *PvFluidParticle, n, steps, mu: f64, ke) {
         if (is_err_result(t) == 1) { errs = errs + 1; }
         if (ke == 1) {
             var e: f64 = total_kinetic_energy(ps, n);
-            if (_pv_is_finite(e) == 0) { finite = 0; }
+            if (f64_is_finite(e) == 0) { finite = 0; }
             max_ke = _pv_max(max_ke, e);
         }
     }
@@ -96,7 +96,7 @@ fn solver_steps(s: *PvSphSolver, ps: *PvFluidParticle, n, steps, cfg: *PvFluidCo
         if (is_err_result(t) == 1) { errs = errs + 1; }
         if (ke == 1) {
             var e: f64 = total_kinetic_energy(ps, n);
-            if (_pv_is_finite(e) == 0) { finite = 0; }
+            if (f64_is_finite(e) == 0) { finite = 0; }
             max_ke = _pv_max(max_ke, e);
         }
     }
@@ -107,7 +107,7 @@ fn solver_steps(s: *PvSphSolver, ps: *PvFluidParticle, n, steps, cfg: *PvFluidCo
 fn positions_ok(ps: *PvFluidParticle, n): i64 {
     for (var i = 0; i < n; i = i + 1) {
         var p: *PvFluidParticle = ps + i;
-        if (_pv_is_finite(p.position.x) == 0 || _pv_is_finite(p.position.y) == 0) { return 0; }
+        if (f64_is_finite(p.position.x) == 0 || f64_is_finite(p.position.y) == 0) { return 0; }
     }
     return 1;
 }
@@ -160,7 +160,7 @@ fn test_solver() {
         var sq: f64 = q.speed_squared();
         spread = spread + sq;
     }
-    assert(ne == 0 && te == 0 && _pv_is_finite(spread) == 1, "both runs Ok, the spread finite");
+    assert(ne == 0 && te == 0 && f64_is_finite(spread) == 1, "both runs Ok, the spread finite");
     assert_eq(positions_ok(with_st, tn), 1, "with surface tension every position stays finite");
     PvSphSolver_drop(&s3);
     PvSphSolver_drop(&s4);
@@ -224,7 +224,7 @@ fn grid_steps(g: *PvFluidGrid, c: *PvGridConfig, n): i64 {
 fn all_finite(p, n): i64 {
     for (var i = 0; i < n; i = i + 1) {
         var x: f64 = load64(p + i * 8);
-        if (_pv_is_finite(x) == 0) { return 0; }
+        if (f64_is_finite(x) == 0) { return 0; }
     }
     return 1;
 }
@@ -284,7 +284,7 @@ fn test_grid() {
     assert_eq(bad, 0, "50 steps");
     var ms1: f64 = g.max_speed();
     assert(ms1 > 0.01, "the plume moves");
-    assert_eq(_pv_is_finite(ms1), 1, "the speed is finite");
+    assert_eq(f64_is_finite(ms1), 1, "the speed is finite");
     assert_eq(all_finite(g.vx.data, g.vx.len), 1, "every vx is finite");
     assert_eq(all_finite(g.vy.data, g.vy.len), 1, "every vy is finite");
     PvFluidGrid_drop(&g);
@@ -437,7 +437,7 @@ fn test_coupling() {
         integrate_bodies(&body, 1, cfg.gravity, cfg.dt);
     }
     assert_eq(errs, 0, "50 steps, every one Ok");
-    assert(body.position.y < y_start && _pv_is_finite(body.position.y) == 1, "the body falls, and stays finite");
+    assert(body.position.y < y_start && f64_is_finite(body.position.y) == 1, "the body falls, and stays finite");
     PvSphSolver_drop(&s);
     fl_free(bp);
 
@@ -470,7 +470,7 @@ fn test_coupling() {
     var fell = 1;
     for (var j = 0; j < 3; j = j + 1) {
         var pj: *PvFluidParticle = fp + j;
-        if (!(pj.position.y < 0.8) || _pv_is_finite(pj.position.y) == 0) { fell = 0; }
+        if (!(pj.position.y < 0.8) || f64_is_finite(pj.position.y) == 0) { fell = 0; }
     }
     assert(is_ok(nt) == 1 && ferr == 0 && fell == 1, "every particle falls, and stays finite");
     fl_free(fbuf);
@@ -498,7 +498,7 @@ fn test_coupling() {
     var fin = 1;
     for (var j2 = 0; j2 < 20; j2 = j2 + 1) {
         var pm: *PvFluidParticle = mp + j2;
-        if (_pv_is_finite(pm.position.x) == 0 || _pv_is_finite(pm.position.y) == 0) { fin = 0; }
+        if (f64_is_finite(pm.position.x) == 0 || f64_is_finite(pm.position.y) == 0) { fin = 0; }
     }
     assert(is_ok(mt) == 1 && merr == 0 && fin == 1, "100 steps, every one Ok, every position finite");
     fl_free(mbuf);
@@ -570,7 +570,7 @@ fn main() {
     test_group("vortex_lamb_oseen_decays");
     var early: f64 = lamb_oseen_velocity(1.0, 0.1, 0.01, 0.1);
     var late: f64 = lamb_oseen_velocity(1.0, 0.1, 0.01, 10.0);
-    assert(_pv_is_finite(early) == 1 && _pv_is_finite(late) == 1, "finite early and late");
+    assert(f64_is_finite(early) == 1 && f64_is_finite(late) == 1, "finite early and late");
 
     test_group("vortex_rankine_vs_lamb_oseen_convergence");
     var vr: f64 = rankine_velocity(5.0, 100.0, 1.0);

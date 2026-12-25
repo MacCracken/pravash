@@ -25,9 +25,11 @@
 # own misrounded outputs (kimiya's transitional rule, _PAR_CR_TRANSITIONAL, is off). A correction that matches no
 # golden row fails its module.
 #
-# The f64-key rows (pravash ADR 0002 #2, the D3 switch of M5 part e) works the same way: tests/golden/<module>.d3.tsv
-# holds the outputs of each row whose result changes on f64 neighbour keys (scripts/golden/validate.py), and a pass
-# against them is *accepted (ADR 2)*. Both files load into one table, each row tagged with its ADR.
+# The remapped rows (pravash ADR 0002) work the same way: tests/golden/<module>.d3.tsv holds the outputs of each row
+# whose result changes on f64 neighbour keys (#2, the D3 switch of M5 part e), and tests/golden/shallow.d30.tsv those of
+# the shallow water rows that #30 and #31 change (both by scripts/golden/validate.py). A pass against them is *accepted
+# (ADR 2)*. A module has at most one of the two; its rows and the correctly rounded ones load into one table, each
+# tagged with its ADR.
 
 # ── tokens ──────────────────────────────────────────────────────────────────────────
 # Three token lists of up to _PAR_MAX tokens: the row's inputs, its wanted outputs, and what the port returned.
@@ -198,6 +200,18 @@ fn _par_got_f(bits) {
     _par_got_n = _par_got_n + 1;
 }
 
+# The next state of a cross-target digest (tests/parity.tcyr) over the output word v of kind `kind`: FNV-1a a word at a
+# time, with the high half folded into the low after each product. The product carries a difference only upward, so one
+# in a word's bit 63, an f64's sign, would reach only the digest's own bit 63, and two of them would cancel. Any NaN
+# counts as one value, as in class A: √−1 has its sign bit set on x86_64 and clear on aarch64.
+#must_use
+fn _par_dg_mix(h, kind, v): i64 {
+    var w = v;
+    if (kind == 102 && ulp_is_nan(v) == 1) { w = 0x7FF8000000000000; }
+    var m = (h ^ w) * 0x100000001b3;
+    return m ^ (m >> 32);
+}
+
 # Appends an integer result to the got list.
 fn _par_got_i(v) {
     if (_par_got_n >= _PAR_MAX) { return 0; }
@@ -310,7 +324,7 @@ var _par_fn_pend = 0;
 var _par_fn_acc = 0;
 var _par_fn_diff = 0;  # shadow slots only: rows where the candidate differs
 var _par_fn_adr6 = 0;  # rows accepted under ADR 4 (a pass against the corrected outputs)
-var _par_fn_adr2 = 0;  # rows accepted under ADR 0002 #2 (a pass against the f64-key outputs)
+var _par_fn_adr2 = 0;  # rows accepted under ADR 0002 (a pass against the remapped outputs)
 var _par_fn_glibc = 0; # measured rows that match only 1.3.0's misrounded outputs (the transitional rule, off)
 var _par_fn_cr = 0;    # rows with an ADR 0004 correction
 var _par_fn_cr0 = 0;   # ... whose port outputs are bit-identical to the corrected outputs
@@ -590,7 +604,7 @@ fn _par_cr_key_is(r, fp, fl, ip, il): i64 {
 
 var _par_d3_file[128];
 var _par_cr_n4 = 0;   # the table's rows from <module>.cr.tsv (ADR 4)
-var _par_cr_n2 = 0;   # ... and from <module>.d3.tsv (ADR 0002 #2)
+var _par_cr_n2 = 0;   # ... and from <module>.d3.tsv or .d30.tsv (ADR 0002)
 
 # tests/golden/<module><ext> (ext elen bytes) read whole into a buffer, its path into name (128 bytes) and its length
 # into *lenw; 0 with *lenw = -2 when there is no such file, 0 with another length when it can't be read.
@@ -651,8 +665,8 @@ fn _par_tab_parse(buf, len, adr): i64 {
     return 0;
 }
 
-# Loads tests/golden/<module>.cr.tsv (ADR 4) and <module>.d3.tsv (ADR 0002 #2) into the table. Returns its row count
-# (0 when the module has neither file), or -1 when a file exists but can't be read or holds a malformed row
+# Loads tests/golden/<module>.cr.tsv (ADR 4) and <module>.d3.tsv or .d30.tsv (ADR 0002) into the table. Returns its row
+# count (0 when the module has none of them), or -1 when a file exists but can't be read or holds a malformed row
 # (_par_cr_file names the file).
 fn _par_cr_load(mp, ml): i64 {
     _par_cr_n = 0;
@@ -662,6 +676,7 @@ fn _par_cr_load(mp, ml): i64 {
     var len2w[8];
     var b4 = _par_tab_read(mp, ml, ".cr.tsv", 7, &_par_cr_file, &len4w);
     var b2 = _par_tab_read(mp, ml, ".d3.tsv", 7, &_par_d3_file, &len2w);
+    if (b2 == 0 && load64(&len2w) == 0 - 2) { b2 = _par_tab_read(mp, ml, ".d30.tsv", 8, &_par_d3_file, &len2w); }
     var len4 = load64(&len4w);
     var len2 = load64(&len2w);
     if (b4 == 0 && len4 != 0 - 2) { return 0 - 1; }
@@ -740,7 +755,7 @@ var _par_rows_meas = 0;
 var _par_rows_pend = 0;
 var _par_rows_acc = 0;
 var _par_rows_adr6 = 0;    # of _par_rows_acc: accepted under ADR 4 (a pass against the corrected outputs)
-var _par_rows_adr2 = 0;    # of _par_rows_acc: accepted under ADR 0002 #2 (a pass against the f64-key outputs)
+var _par_rows_adr2 = 0;    # of _par_rows_acc: accepted under ADR 0002 (a pass against the remapped outputs)
 var _par_rows_glibc = 0;   # of _par_rows_meas: glibc-matching corrected rows (the transitional rule, off)
 
 # The index of the next byte `c` in [p + at, p + end), or `end`.
@@ -781,7 +796,7 @@ fn _par_module(mp, ml): i64 {
     var fails_shown = 0;
     var outliers_shown = 0;
     var mod_fail = 0;
-    # The module's corrected rows by outcome (ADR 0004), and its f64-key rows (ADR 0002 #2).
+    # The module's corrected rows by outcome (ADR 0004), and its remapped rows (ADR 0002).
     var d3_acc = 0;
     var d3_fail = 0;
     var d3_other = 0;
@@ -812,7 +827,7 @@ fn _par_module(mp, ml): i64 {
                 if (_par_in_n < 0 || _par_want_n < 0) { bad = 1; }
             }
             # ADR 0004: a row with a correction is compared against the corrected outputs; 1.3.0's own move to
-            # the alternate list. A row of the f64-key table (ADR 0002 #2, tag 2) likewise.
+            # the alternate list. A remapped row (ADR 0002, tag 2) likewise.
             var cr = 0 - 1;
             var crbad = 0;
             var tag = 0;
@@ -861,7 +876,7 @@ fn _par_module(mp, ml): i64 {
             var adr = 0;
             if (bad == 0 && outcome == 0 && glibc == 0) { adr = _par_accepted(fp, fl, buf + t2 + 1, t3 - t2 - 1); }
             if (outcome == 1 && cr >= 0 && tag == 2) {
-                # ADR 0002 #2: the port matches the f64-key rows where the f32 keys gave other lists.
+                # ADR 0002: the port matches the remapped rows (the f64 keys' of #2, #30's or #31's).
                 _par_bump(_par_fn_acc, slot);
                 _par_bump(_par_fn_adr2, slot);
                 _par_rows_acc = _par_rows_acc + 1;
@@ -930,7 +945,7 @@ fn _par_module(mp, ml): i64 {
                 if (fails_shown < 10) {
                     eprint("  FAIL: ", 8);
                     if (cr >= 0 && tag == 4) { eprint("(against the ADR 4 corrected outputs) ", 38); }
-                    if (cr >= 0 && tag == 2) { eprint("(against the ADR 0002 #2 f64-key outputs) ", 42); }
+                    if (cr >= 0 && tag == 2) { eprint("(against the ADR 0002 remapped outputs) ", 40); }
                     if (crbad == 1) {
                         eprint("malformed correction for the row: ", 34);
                         eprint(buf + line, eol - line);
@@ -972,7 +987,7 @@ fn _par_module(mp, ml): i64 {
     }
     _par_report_fns();
     if (_par_cr_n4 > 0) {
-        print("  ADR 0004 correctly rounded rows, ", 29);
+        print("  ADR 0004 correctly rounded rows, ", 35);
         print(&_par_cr_file, strlen(&_par_cr_file));
         print(": ", 2);
         fmt_int(_par_cr_n4);
@@ -993,7 +1008,7 @@ fn _par_module(mp, ml): i64 {
         println(" matching no golden row");
     }
     if (_par_cr_n2 > 0) {
-        print("  ADR 0002 #2 f64-key rows, ", 30);
+        print("  ADR 0002 remapped rows, ", 26);
         print(&_par_d3_file, strlen(&_par_d3_file));
         print(": ", 2);
         fmt_int(_par_cr_n2);

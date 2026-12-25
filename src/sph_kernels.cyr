@@ -104,7 +104,7 @@ fn _pv_kc_visc_lap(kc: *_PvKernelCoeffs, r: f64): f64 {
 # 1 when x is finite and > 0 (0 for NaN). Mirrors the private `is_positive`.
 #must_use
 fn _pv_is_positive(x: f64): i64 {
-    if (_pv_is_finite(x) == 1 && x > 0.0) { return 1; }
+    if (f64_is_finite(x) == 1 && x > 0.0) { return 1; }
     return 0;
 }
 

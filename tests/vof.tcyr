@@ -3,7 +3,7 @@
 # Every test keeps its Rust name as its group, in Rust's order: all 8. Re-expressed for the Cyrius shapes (ADR 0002
 # #1, #8, #14): `.unwrap()` on `new` and `advect` is an assertion that the call was Ok; `is_err()` is the `PV_ERR_*`
 # code Rust's path returns; `advect` takes (pointer, count) for each velocity; the cellular flow's sin and cos are
-# the correctly rounded ones (src/crmath.cyr), where Rust's are glibc's (the test's own 1% tolerance, class R).
+# the correctly rounded ones (src/mathx.cyr), where Rust's are glibc's (the test's own 1% tolerance, class R).
 # One Cyrius-only group, `vof_layout_matches_column_offsets`, pins the record layout `_pv_vof_col` assumes.
 
 include "tests/lib.cyr"

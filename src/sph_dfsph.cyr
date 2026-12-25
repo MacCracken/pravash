@@ -328,9 +328,9 @@ impl PvSphSolver {
         }
         for (var v = 0; v < n; v = v + 1) {
             var pv: *PvFluidParticle = ps + v;
-            if (_pv_is_finite(pv.position.x) == 0 || _pv_is_finite(pv.position.y) == 0
-              || _pv_is_finite(pv.position.z) == 0 || _pv_is_finite(pv.velocity.x) == 0
-              || _pv_is_finite(pv.velocity.y) == 0 || _pv_is_finite(pv.velocity.z) == 0) {
+            if (f64_is_finite(pv.position.x) == 0 || f64_is_finite(pv.position.y) == 0
+              || f64_is_finite(pv.position.z) == 0 || f64_is_finite(pv.velocity.x) == 0
+              || f64_is_finite(pv.velocity.y) == 0 || f64_is_finite(pv.velocity.z) == 0) {
                 bad = 1;
             }
         }

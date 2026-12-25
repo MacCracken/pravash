@@ -12,7 +12,7 @@
 # (ADR 0002 #12). Create with `PvFluidGrid_new`, release with `PvFluidGrid_drop`.
 #
 # Every formula is Rust's in Rust's operation order; the DST's sines and cosines are correctly rounded (ADR 0004),
-# and the periodic sampler's `%` is the exact fmod (src/mathx.cyr, L14). An index outside a field, where Rust panics,
+# and the periodic sampler's `%` is ganita's exact fmod. An index outside a field, where Rust panics,
 # reads NaN and writes nothing (ADR 0002 #8). Rust's `trace_span!`s are sakshi spans (src/logging.cyr), and the three
 # parallel row loops run on src/par.cyr (M3 part e); a serial loop gives the same bits.
 
@@ -220,7 +220,7 @@ fn PvFluidGrid_new(nx, ny, dx: f64, out: *PvFluidGrid): Result {
     if ((nx >= 0 && nx < _PV_GRID_MIN_SIZE) || (ny >= 0 && ny < _PV_GRID_MIN_SIZE)) {
         return Err(PV_ERR_INVALID_GRID_RESOLUTION);
     }
-    if (dx <= 0.0 || _pv_is_finite(dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    if (dx <= 0.0 || f64_is_finite(dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
     var ov = _pv_fg_mul_class(nx, ny);
     if (ov == 2) { return Err(PV_ERR_INVALID_PARAMETER); }
     if (ov == 1) { return Err(PV_ERR_OUT_OF_MEMORY); }
@@ -475,12 +475,12 @@ fn _pv_fg_sample_periodic(f, nx, ny, fx0: f64, fy0: f64): f64 {
     }
     var nxf: f64 = f64_from(nx);
     var nyf: f64 = f64_from(ny);
-    var ax: f64 = _pv_fmod(fx0, nxf);
+    var ax: f64 = ganita_f64_fmod(fx0, nxf);
     var bx: f64 = ax + nxf;
-    var fx: f64 = _pv_fmod(bx, nxf);
-    var ay: f64 = _pv_fmod(fy0, nyf);
+    var fx: f64 = ganita_f64_fmod(bx, nxf);
+    var ay: f64 = ganita_f64_fmod(fy0, nyf);
     var by: f64 = ay + nyf;
-    var fy: f64 = _pv_fmod(by, nyf);
+    var fy: f64 = ganita_f64_fmod(by, nyf);
     var flx: f64 = f64_floor(fx);
     var fly: f64 = f64_floor(fy);
     var x0 = f64_to(flx) % nx;
@@ -1363,16 +1363,16 @@ impl PvFluidGrid {
     fn step(self, config: *PvGridConfig): Result {
         var trace = _pv_span(_PV_LOG_GRID, "grid::step", "nx", self.nx, "ny", self.ny, 0, 0);
         var dt: f64 = config.dt;
-        if (_pv_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
+        if (f64_is_finite(dt) == 0 || dt <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_TIMESTEP); }
         var visc: f64 = config.viscosity;
-        if (visc < 0.0 || _pv_is_finite(visc) == 0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_VISCOSITY); }
+        if (visc < 0.0 || f64_is_finite(visc) == 0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_VISCOSITY); }
         var cs: f64 = config.smagorinsky_cs;
-        if (_pv_is_finite(cs) == 0 || cs < 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
+        if (f64_is_finite(cs) == 0 || cs < 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
         var eps: f64 = config.vorticity_confinement;
-        if (_pv_is_finite(eps) == 0 || eps < 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
+        if (f64_is_finite(eps) == 0 || eps < 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
         var alpha: f64 = config.buoyancy_alpha;
         var ambient: f64 = config.ambient_density;
-        if (_pv_is_finite(alpha) == 0 || _pv_is_finite(ambient) == 0) {
+        if (f64_is_finite(alpha) == 0 || f64_is_finite(ambient) == 0) {
             _pv_span_end(trace);
             return Err(PV_ERR_INVALID_PARAMETER);
         }
@@ -1395,7 +1395,7 @@ impl PvFluidGrid {
             _pv_span_end(trace); return Err(PV_ERR_INVALID_GRID_RESOLUTION);
         }
         var dx: f64 = self.dx;
-        if (_pv_is_finite(dx) == 0 || dx <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
+        if (f64_is_finite(dx) == 0 || dx <= 0.0) { _pv_span_end(trace); return Err(PV_ERR_INVALID_PARAMETER); }
         var inv_dx: f64 = 1.0 / dx;
         var inv_2dx: f64 = 0.5 * inv_dx;
         var ok = self.scratch_a.resize(n, 0);
@@ -1539,7 +1539,7 @@ fn apply_ghost_fluid(p, plen, ls, llen, nx, ny, dx: f64, surface_tension: f64): 
     if ((nx >= 0 && nx < 3) || (ny >= 0 && ny < 3) || _pv_fg_mul_class(nx, ny) != 0) { valid = 0; }
     var n = nx * ny;
     if (valid == 1 && (plen != n || llen != n)) { valid = 0; }
-    if (_pv_is_finite(dx) == 0 || dx <= 0.0) { valid = 0; }
+    if (f64_is_finite(dx) == 0 || dx <= 0.0) { valid = 0; }
     if (valid == 0) {
         _pv_warn(_PV_LOG_GRID, "apply_ghost_fluid: invalid sizes or dx ignored", "nx", nx, "ny", ny, 0, 0);
         _pv_span_end(trace); return 0;

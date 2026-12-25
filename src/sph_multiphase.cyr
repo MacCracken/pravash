@@ -331,7 +331,7 @@ impl PvSphSolver {
             var gx2: f64 = load64(acc + c * 24);
             var gy2: f64 = load64(acc + c * 24 + 8);
             var gz2: f64 = load64(acc + c * 24 + 16);
-            if (_pv_is_finite(gx2) == 0 || _pv_is_finite(gy2) == 0 || _pv_is_finite(gz2) == 0) {
+            if (f64_is_finite(gx2) == 0 || f64_is_finite(gy2) == 0 || f64_is_finite(gz2) == 0) {
                 _pv_span_end(tf);
                 _pv_span_end(trace); return Err(PV_ERR_DIVERGED);
             }

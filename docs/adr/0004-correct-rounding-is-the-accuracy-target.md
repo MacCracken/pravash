@@ -1,7 +1,7 @@
 # 0004 — Correct rounding is the accuracy target, gated exactly against a correctly rounded rows
 
 **Status**: Accepted
-**Date**: 2026-11-11
+**Date**: 2026-11-11 (amended 2026-12-24, below: the implementations are ganita's)
 
 ## Context
 
@@ -65,6 +65,29 @@ how to get there: vendor the two existing copies now, and convert to ganita's ti
    Where a row's operations go through these primitives, its corrected outputs are 1.3.0's operations
    recomputed with correctly rounded calls (impetus's method: a Python transcription checked bit for bit against
    Rust 1.3.0 on the glibc side).
+
+## Amendment 2026-12-24 (2.1.0): ganita's functions
+
+ganita ships the tier this decision waited for, and `src/mathx.cyr`'s wrappers call it (ledger L1, closed):
+`ganita_f64_exp_cr`, `_ln_cr`, `_log10_cr`, `_pow_cr`, `_sin_cr`, `_cos_cr`, `_sincos_cr`, `_hypot_cr` and
+`_atan2_cr`, of ganita 1.5.1 in cyrius 6.7.24. `src/crmath.cyr`, `src/crlog.cyr`, their table files and the two
+generators are gone. Points 2 and 3 of the decision stand as written: the reference is the correctly rounded rows, and
+K = 0.
+
+- **Evidence.** Every class C row is still 0 ulp from the correctly rounded rows. 2.0.1 and 2.1.0, each built by its own
+  cyrius, were compared on x86_64 Linux on 1,000,000 random arguments a function (pairs, for pow, hypot and atan2) and
+  on 52 special ones (all 2,704 pairs of them). Where 2.1.0's result is a number, 2.0.1's has the same bits. Two calls
+  that gave a number, pow(1, sNaN) and pow(sNaN, ±0), were 1 and are now NaN.
+- **NaN results** have other bits in places (port-parity §33). sin and cos of ±∞, and pow of a negative number to a
+  power that is not an integer, were the target's own NaN: 0xFFF8000000000000 on x86_64 and 0x7FF8000000000000 on
+  aarch64. They are 0x7FF8000000000000 on both. exp, ln, log10, sin, cos and cbrt return a signalling NaN quieted, and
+  returned it as it was. So point 1's "the same on every target" held for numbers only in 2.0, and holds for NaN too
+  since 2.1.0.
+- **What pravash no longer owns:** 2,512 lines of code and 1,171 lines of tables.
+- **Thread safety.** The functions' tables are static, and the one global they write is a count of slow calls that
+  feeds no result, so `src/par.cyr` has nothing to load before it starts a worker.
+
+The text above and below describes 2.0's own copies.
 
 ## Consequences
 

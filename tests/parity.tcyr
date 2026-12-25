@@ -44,9 +44,10 @@ fn _par_error_name(code): i64 {
 }
 
 # ── cross-target digests (M0 step 8) ────────────────────────────────────────────────
-# A 64-bit FNV-1a fold of every output word the port returns for a function, in row order. Run on
-# x86_64 ELF, x86_64 PE and aarch64: equal digests mean bit-identical results on every row, which is
-# what ADR 0002 #7 promises for pravash-owned arithmetic. Histograms alone can't show that.
+# A 64-bit fold (`_par_dg_mix`) of every output word the port returns for a function, in row order. Run on
+# x86_64 ELF, x86_64 PE and aarch64: equal digests mean bit-identical results on every row, any NaN taken
+# for any other, which is what ADR 0002 #7 promises for pravash-owned arithmetic. Histograms alone can't
+# show that.
 # Slots 0–9 are the dispatched class-C functions, 10 the class-A/B math rows together, 11 the
 # constants, 12–14 the native shadows (which differ on aarch64 by design: there the builtins are
 # the polyfills).
@@ -79,10 +80,24 @@ fn _par_dg_fold(slot) {
     var at = &_par_dg + slot * 8;
     var h = load64(at);
     for (var k = 0; k < _par_got_n; k = k + 1) {
-        h = (h ^ load64(_par_got_v + k * 8)) * 0x100000001b3;
+        h = _par_dg_mix(h, load64(_par_got_k + k * 8), load64(_par_got_v + k * 8));
     }
     store64(at, h);
     return 0;
+}
+
+# 1 when the fold tells apart what it must and nothing else: two results that both change sign, for which an exclusive
+# or and a product alone give one digest; NaNs of either sign, which are one value; and integers with those bits,
+# which are two.
+#must_use
+fn _par_dg_sound(): i64 {
+    var h = load64(&_par_dg);
+    var a = _par_dg_mix(_par_dg_mix(h, 102, 0x3FF0000000000000), 102, 0x4000000000000000);
+    var b = _par_dg_mix(_par_dg_mix(h, 102, 0xBFF0000000000000), 102, 0xC000000000000000);
+    if (a == b) { return 0; }
+    if (_par_dg_mix(h, 102, 0xFFF8000000000000) != _par_dg_mix(h, 102, 0x7FF8000000000000)) { return 0; }
+    if (_par_dg_mix(h, 105, 0xFFF8000000000000) == _par_dg_mix(h, 105, 0x7FF8000000000000)) { return 0; }
+    return 1;
 }
 
 # Prints digest `slot` under `name`.
@@ -99,7 +114,7 @@ fn _par_dg_print(slot, name) {
 # ganita_f64_atan2 (lib/ganita.cyr, 1.2.15) with `_f64_atan_polyfill` in place of the `f64_atan`
 # builtin, which is x87 on x86_64 and the polyfill on aarch64: the same bits on every target
 # (impetus port-parity §2). Words in, word out, as ganita. M1a part 1's atan2; a shadow since
-# part 2, which dispatches the correctly rounded one (ledger L1).
+# part 2, which dispatches the correctly rounded one.
 fn _cand_atan2_poly(y, x): i64 {
     var ay = y & 0x7FFFFFFFFFFFFFFF;
     var ax = x & 0x7FFFFFFFFFFFFFFF;
@@ -113,7 +128,7 @@ fn _cand_atan2_poly(y, x): i64 {
     }
     if (ax == 0) { return F64_PI_2 | ysign; }
     if ((ay == 0x7FF0000000000000) && (ax == 0x7FF0000000000000)) {
-        if (xneg == 1) { return _F64_3PI_4 | ysign; }
+        if (xneg == 1) { return 0x4002D97C7F3321D2 | ysign; }   # 3π/4
         return F64_PI_4 | ysign;
     }
     var q = _f64_atan_polyfill(f64_div(y, x));
@@ -139,7 +154,7 @@ fn _par_constants(fp, fl): i64 {
 # - src/mathx.cyr's Rust-semantics helpers (M1a part 1): min, max, clamp, is_nan, is_finite, to_radians, powi2,
 #   powi8, and the saturating `as usize` / `as u32`;
 # - src/mathx.cyr's correctly rounded transcendentals (M1a part 2, ADR 0004): sin_cos, sin, cos, exp, ln, log10,
-#   atan2, hypot and powf on src/crmath.cyr and src/crlog.cyr (ledger L1), cbrt on ganita's.
+#   atan2, hypot, powf and cbrt, all ganita's.
 # Pending: the SPH cell key (src/neighbor.cyr, M4).
 fn _par_math(fp, fl): i64 {
     var x: f64 = _par_in(0);
@@ -147,10 +162,10 @@ fn _par_math(fp, fl): i64 {
     if (_par_eq(fp, fl, "f64::abs") == 1) { var r: f64 = f64_abs(x); _par_got_f(r); return 1; }
     if (_par_eq(fp, fl, "f64::floor") == 1) { var r: f64 = f64_floor(x); _par_got_f(r); return 1; }
     if (_par_eq(fp, fl, "f64::ceil") == 1) { var r: f64 = f64_ceil(x); _par_got_f(r); return 1; }
-    if (_par_eq(fp, fl, "f64::is_nan") == 1) { _par_got_i(_pv_is_nan(x)); return 1; }
-    if (_par_eq(fp, fl, "f64::is_finite") == 1) { _par_got_i(_pv_is_finite(x)); return 1; }
-    if (_par_eq(fp, fl, "f64::as_usize") == 1) { _par_got_i(_pv_as_usize(x)); return 1; }
-    if (_par_eq(fp, fl, "f64::as_u32") == 1) { _par_got_i(_pv_as_u32(x)); return 1; }
+    if (_par_eq(fp, fl, "f64::is_nan") == 1) { _par_got_i(f64_is_nan(x)); return 1; }
+    if (_par_eq(fp, fl, "f64::is_finite") == 1) { _par_got_i(f64_is_finite(x)); return 1; }
+    if (_par_eq(fp, fl, "f64::as_usize") == 1) { _par_got_i(f64_to_u64_sat(x)); return 1; }
+    if (_par_eq(fp, fl, "f64::as_u32") == 1) { _par_got_i(f64_to_u32_sat(x)); return 1; }
     if (_par_eq(fp, fl, "f64::to_radians") == 1) { var r: f64 = _pv_to_radians(x); _par_got_f(r); return 1; }
     if (_par_eq(fp, fl, "f64::powi2") == 1) { var r: f64 = _pv_powi2(x); _par_got_f(r); return 1; }
     if (_par_eq(fp, fl, "f64::powi8") == 1) { var r: f64 = _pv_powi8(x); _par_got_f(r); return 1; }
@@ -182,7 +197,7 @@ fn _par_math(fp, fl): i64 {
     if (_par_eq(fp, fl, "f64::powf") == 1) { var r: f64 = _pv_powf(x, y); _par_got_f(r); return 1; }
     if (_par_eq(fp, fl, "f64::max") == 1) { var r: f64 = _pv_max(x, y); _par_got_f(r); return 1; }
     if (_par_eq(fp, fl, "f64::min") == 1) { var r: f64 = _pv_min(x, y); _par_got_f(r); return 1; }
-    if (_par_eq(fp, fl, "f64::rem") == 1) { var r: f64 = _pv_fmod(x, y); _par_got_f(r); return 1; }
+    if (_par_eq(fp, fl, "f64::rem") == 1) { var r: f64 = ganita_f64_fmod(x, y); _par_got_f(r); return 1; }
     if (_par_eq(fp, fl, "sph::cell_key") == 1) { _par_got_i(_pv_sph_cell_key(x, y)); return 1; }
     if (_par_in_n < 3) { return 0; }
     var z: f64 = _par_in(2);
@@ -611,12 +626,41 @@ fn _par_bridge(fp, fl): i64 {
 # ── json (M1 part 4) ───────────────────────────────────────────────────────────────
 # Each row decodes 1.3.0's document (D4: the same bits), then round-trips the port's own encoding of the
 # decoded value: write it, read it back, compare the bytes. A failed round trip makes the row unusable (-1, counted
-# as a failure). The `_bayan_*` rows (bayan's stricter policies) have no entry: pending.
+# as a failure). The `_bayan_*` rows are the three documents bayan read otherwise until 1.11.3: an integer past
+# u64::MAX, a repeated unknown field, and the integer `-0`.
+#
+# The text is compared too. Most documents were written by serde_json from a value (the rest by hand: another number
+# form, an unknown or a missing field, whitespace), and the port writes serde_json's text, so its encoding of what it
+# read is the document again. `_par_js_same` counts those and `_par_js_other` the rest, and the run fails unless they
+# are `_PAR_JS_SAME` and `_PAR_JS_OTHER`.
+var _par_js_row = 0;     # 1 while a `…::from_json` row is dispatched
+var _par_js_same = 0;
+var _par_js_other = 0;
+const _PAR_JS_SAME = 593;
+const _PAR_JS_OTHER = 111;
 
 # The Str the builder sb holds.
 fn _par_sb_text(sb) {
     var s = str_builder_build(sb);
-    return (str_data(s), str_len(s));
+    var d = str_data(s);
+    var n = str_len(s);
+    if (_par_js_row == 1) {
+        _par_js_row = 0;
+        var doc = _par_in_cstr(0);
+        if (doc != 0 && strlen(doc) == n && memeq(doc, d, n) == 1) {
+            _par_js_same = _par_js_same + 1;
+        } else {
+            _par_js_other = _par_js_other + 1;
+        }
+    }
+    return (d, n);
+}
+
+# 1 when the fl bytes at fp end in the C string w.
+fn _par_ends(fp, fl, w): i64 {
+    var m = strlen(w);
+    if (fl < m) { return 0; }
+    return memeq(fp + fl - m, w, m);
 }
 
 # A round trip of the `n`-byte record at `rec` through `to_json` / `from_json`: 1 when the bytes come back.
@@ -642,7 +686,10 @@ fn _par_json(fp, fl): i64 {
     var doc = _par_in_cstr(0);
     if (doc == 0) { return 0 - 1; }
     var dl = strlen(doc);
-    if (_par_eq(fp, fl, "FluidMaterial::from_json") == 1) {
+    var bayan = _par_eq(fp, fl, "FluidMaterial::from_json_bayan_s3");
+    bayan = bayan | _par_eq(fp, fl, "FluidMaterial::from_json_bayan_s4");
+    bayan = bayan | _par_eq(fp, fl, "FluidMaterial::from_json_bayan_neg_zero");
+    if (bayan == 1 || _par_eq(fp, fl, "FluidMaterial::from_json") == 1) {
         var m: PvFluidMaterial;
         var t, v = PvFluidMaterial_from_json(doc, dl, &m);
         if (is_err_result(t) == 1) { _par_got_err(v); return 1; }
@@ -4616,6 +4663,7 @@ fn _par_debug(fp, fl): i64 {
 
 fn _par_dispatch(mp, ml, fp, fl): i64 {
     _par_got_n = 0;
+    _par_js_row = _par_ends(fp, fl, "::from_json");
     if (_par_eq(mp, ml, "bridge") == 1) { return _par_bridge(fp, fl); }
     if (_par_eq(mp, ml, "buoyancy") == 1) { return _par_buoyancy(fp, fl); }
     if (_par_eq(mp, ml, "ai") == 1) { return _par_ai(fp, fl); }
@@ -4646,10 +4694,10 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
 # distance from the correctly rounded value there and from glibc's elsewhere.
 # - M1a part 1's counterparts, which part 2 replaced: the polyfill exp and ln, the sin and cos
 #   builtins (the polyfills on every target), ganita's hypot and pow, and ganita's atan2 on the
-#   polyfill atan. They are the misround counts the ganita request cites (ledger L1);
+#   polyfill atan. They are the misround counts that the request for ganita's correctly rounded functions cited;
 # - the native exp and ln, and ganita's atan2 on the native atan: x87 on x86_64, so their bits
 #   differ between targets (digests 12–14);
-# - the stdlib min / max, to show where their NaN semantics differ from Rust's.
+# - the stdlib min / max, which the port's own have called since 2.1.0 (Rust's NaN rule since cyrius 6.7.21).
 fn _par_shadow_f(name, cls, r: f64) {
     _par_got_n = 0;
     _par_got_f(r);
@@ -4728,7 +4776,7 @@ fn _par_shadows(mp, ml, fp, fl, cls) {
 # The class-C bound for a function, in ulps; -1 while none is set (the rows are measured). Bounds
 # are set before a function's first gated comparison (M0 step 8, docs/development/port-parity.md
 # §2.2) and never raised to make a row pass. They hold on x86_64 ELF, x86_64 PE and aarch64, which
-# give the same bits for every dispatched function (the digests).
+# give the same bits for every dispatched function, a NaN's aside (the digests).
 # - Every std transcendental gets K = 0 (ADR 0004): the port's are correctly rounded, so each row
 #   must equal the correctly rounded rows bit for bit, which is glibc's value where glibc rounded
 #   correctly and MPFR's where it didn't (tests/golden/math.cr.tsv). M0's K = 2 compared two
@@ -4764,7 +4812,7 @@ fn _par_c_bound(fp, fl): i64 {
     # floor, the exact fmod and the DST's correctly rounded sines and cosines in Rust's order, so every field is the
     # 1.3.0's bit for bit (the correctly rounded rows's where glibc misrounds one of the DST's sines or cosines).
     if (_par_eq(fp, fl, "FluidGrid::step") == 1) { return 0; }
-    # M3 part b: the DST pressure solve's sines and cosines are correctly rounded (src/crmath.cyr) and everything
+    # M3 part b: the DST pressure solve's sines and cosines are correctly rounded (src/mathx.cyr) and everything
     # else is +, −, ×, ÷ in Rust's order, so each row equals the correctly rounded rows bit for bit (1.3.0's own row
     # where glibc rounded every sine and cosine correctly). The DST step rows take the same bound, 0, above.
     if (_par_eq(fp, fl, "FluidGrid::pressure_solve_dst") == 1) { return 0; }
@@ -4777,7 +4825,7 @@ fn _par_c_bound(fp, fl): i64 {
     if (_par_eq(fp, fl, "VofField::advect") == 1) { return 0; }
     if (_par_eq(fp, fl, "PhaseField::step") == 1) { return 0; }
     # M4 part a: the Tait equation of state's ln and powf, and the non-Newtonian models' powf, are correctly rounded
-    # (src/crmath.cyr, src/crlog.cyr) and the rest is Rust's arithmetic in order, so each row equals the corrected
+    # (src/mathx.cyr) and the rest is Rust's arithmetic in order, so each row equals the corrected
     # 1.3.0 bit for bit (1.3.0's own where glibc rounded correctly).
     if (_par_eq(fp, fl, "equation_of_state_tait") == 1) { return 0; }
     if (_par_eq(fp, fl, "NonNewtonianViscosity::effective_viscosity") == 1) { return 0; }
@@ -4874,5 +4922,19 @@ fn _par_skip(mp, ml): i64 {
 }
 
 _par_dg_init();
+var dg_sound = _par_dg_sound();
 var exit_code = _par_main();
+if (dg_sound != 1) {
+    println("  FAIL: the digests miss a change of sign, or count a NaN's bits");
+    exit_code = 1;
+}
+print("  json texts: ", 14);
+fmt_int(_par_js_same);
+print(" documents written back byte for byte, ", 39);
+fmt_int(_par_js_other);
+println(" in another form");
+if (_par_js_same != _PAR_JS_SAME || _par_js_other != _PAR_JS_OTHER) {
+    println("  FAIL: not the json text counts recorded in tests/parity.tcyr");
+    exit_code = 1;
+}
 sys_exit_group(exit_code);

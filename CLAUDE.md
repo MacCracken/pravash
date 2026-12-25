@@ -28,7 +28,7 @@ shallow water, buoyancy and drag, vortex dynamics, interface tracking, fluid–b
 pravash owns fluid simulation for AGNOS: particle fluids (SPH and its pressure solvers), grid fluids
 (Euler/Navier–Stokes, MAC, k-ε, VOF, phase field), shallow water, fluid–body coupling (FLIP/APIC), MPM,
 buoyancy and drag. Built on hisab for math. Deterministic stepping is part of the contract: the same inputs
-give the same bits, on every target and at every thread count.
+give the same bits, on every target and at every thread count (a NaN's own bits can differ between targets).
 
 ## Consumers
 
@@ -43,7 +43,7 @@ cyrius build src/main.cyr build/pravash        # compile
 cyrius test                                    # run tests/*.tcyr (parity + reference tests)
 cyrius bench                                   # run tests/*.bcyr
 python3 -I -B scripts/golden/validate.py .           # recompute every row of the frozen corpus
-python3 -I -B scripts/golden/validate.py . --write   # regenerate the correctly rounded rows, the f64-key rows and cr tables (MPFR)
+python3 -I -B scripts/golden/validate.py . --write   # regenerate the derived rows (.cr.tsv, .d3.tsv, .d30.tsv; MPFR)
 python3 -I -B scripts/golden/probe_tables.py .       # generated constants compile to 1.3.0's bits
 python3 -I -B scripts/golden/cr_sweep.py .           # the correctly rounded math vs MPFR beyond the corpus
 ```
@@ -137,8 +137,9 @@ and `build` drive, never from `cyrius lint`. Each one is a bug:
   pravash's numbers, and pravash ships a local stand-in meanwhile. Each stand-in carries an
   `UPSTREAM(Ln)` note and a row in the conversion ledger (port plan §8), and is converted when the library
   ships, with its parity rows re-run (ADR 0003).
-- **hisab-first, off the step path** while cyrius S1 / hisab H9 are open: hisab returns allocate, so per-step
-  code uses stand-ins (port plan §0.1).
+- **hisab-first, off the step path.** hisab is a test dependency: its calls can be scoped since cyrius 6.7.19 and
+  hisab 3.4.2, but in production scope it would reach every consumer's compile, so per-step code uses stand-ins
+  (port plan §8, L8).
 - **Correctness over cleverness.** If the Cyrius behavior diverges silently from Rust, the bugs win.
 - Test after every change, not after the feature is "done". ONE change at a time.
 - **Never skip benchmarks.** Numbers don't lie. Speed is measured, not gated: a slow row is a finding to
@@ -164,12 +165,10 @@ and `build` drive, never from `cyrius lint`. Each one is a bug:
   - Never write `(0 - x)` on a float: use `-x`.
   - No exponent notation in literals: the lexer has none. Generated files write decimals positionally.
   - Use the canonical `ganita_f64_*` names, not the deprecated short aliases.
-  - For cross-target determinism use the `_polyfill` transcendentals or the correctly rounded stand-ins
-    (port plan §7.1).
+  - For cross-target determinism use the correctly rounded functions, through `src/mathx.cyr` (ADR 0004).
 - **Constants are generated, never typed by hand.** `src/constants.cyr`, `src/constants_private.cyr`,
   `src/str_debug_data.cyr` and `tests/constants_rows.cyr` were written from Rust 1.3.0 at 2.0.0 and are frozen.
-  `validate.py --write` writes the MPFR ones (`src/crmath_data.cyr`, `src/crlog_data.cyr`, the `.cr.tsv` and
-  `.d3.tsv` rows). Never edit any of them by hand.
+  `validate.py --write` writes the derived rows (`.cr.tsv`, `.d3.tsv`, `.d30.tsv`). Never edit any of them by hand.
 - **Names.** Every public global carries the `PV_` prefix (constants, enum members, tables); private helpers
   use `_pv_`; public structs are `Pv<Name>`. A bundle shares one namespace with its consumers.
 - **Function names follow the Rust API**, except where ADR 0002 changes them.
@@ -186,8 +185,8 @@ and `build` drive, never from `cyrius lint`. Each one is a bug:
 - **NEVER use `gh` CLI** — use `curl` to the GitHub API only
 - **Do not bring Rust back.** No Rust source, toolchain file, cargo step or Rust-dependent check goes in the tree, CI
   or the release. Rust 1.3.0 is at the tag `1.3.0`; `rust-old/` and the generator are at the tag `2.0.0`
-- Do not patch the frozen corpus (`tests/golden/*.tsv`): the port's own answers go in the derived `.cr.tsv` and
-  `.d3.tsv` rows, with an ADR
+- Do not patch the frozen corpus (`tests/golden/*.tsv`): the port's own answers go in the derived rows (`.cr.tsv`,
+  `.d3.tsv`, `.d30.tsv`), with an ADR
 - Do not modify `lib/` files (vendored stdlib / dep symlinks)
 - Do not hardcode toolchain versions in CI YAML — `cyrius = "X.Y.Z"` in `cyrius.cyml` is the source of truth
 - Do not widen a parity tolerance class to make a row pass. Class-C bounds are set by the rule in

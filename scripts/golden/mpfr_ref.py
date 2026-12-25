@@ -1,7 +1,7 @@
 """Correctly rounded binary64 results from the system MPFR library (ADR 0004).
 
-Copied from impetus's scripts/golden/mpfr_ref.py (its ADR 0011), itself kimiya's (its ADR 0006) plus
-`const_bits` for the correctly rounded math tables (scripts/golden/crtables.py); keep the copies in step.
+Copied from impetus's scripts/golden/mpfr_ref.py (its ADR 0011), itself kimiya's (its ADR 0006); keep the copies in
+step.
 
 Each function returns the IEEE-754 binary64 round-to-nearest-even value of the exact mathematical
 result: MPFR at 53 bits of precision with binary64's exponent range (emin = -1073, emax = 1024) and
@@ -87,34 +87,6 @@ def acos(x): return cr("acos", x)
 def cbrt(x): return cr("cbrt", x)
 def pow(x, y): return cr2("pow", x, y)
 def atan2(y, x): return cr2("atan2", y, x)
-
-
-_m.mpfr_init2.argtypes = [_P, ctypes.c_long]
-_m.mpfr_clear.argtypes = [_P]
-_m.mpfr_const_pi.argtypes = [_P, ctypes.c_int]
-_m.mpfr_const_log2.argtypes = [_P, ctypes.c_int]
-_m.mpfr_get_str.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_long), ctypes.c_int,
-                            ctypes.c_size_t, _P, ctypes.c_int]
-_m.mpfr_get_str.restype = ctypes.c_void_p
-_m.mpfr_free_str.argtypes = [ctypes.c_void_p]
-_RNDZ = 1
-
-
-def const_bits(name, n):
-    """floor(c · 2^n) for c = π ("pi") or ln 2 ("log2"), as a Python int: MPFR's constant at n + 64
-    bits, rounded toward zero, read back exactly in hexadecimal and scaled here (scaling inside MPFR
-    would overflow the binary64 exponent range set above)."""
-    v = (ctypes.c_byte * 32)()
-    _m.mpfr_init2(ctypes.byref(v), n + 64)
-    getattr(_m, "mpfr_const_" + name)(ctypes.byref(v), _RNDZ)
-    e = ctypes.c_long(0)
-    sp = _m.mpfr_get_str(None, ctypes.byref(e), 16, 0, ctypes.byref(v), _RNDZ)
-    digits = ctypes.cast(sp, ctypes.c_char_p).value.decode()
-    _m.mpfr_free_str(sp)
-    _m.mpfr_clear(ctypes.byref(v))
-    mant = int(digits, 16)
-    shift = n + 4 * (e.value - len(digits))     # c = 0.digits × 16^e
-    return mant << shift if shift >= 0 else mant >> -shift
 
 
 def bits(x):
