@@ -69,6 +69,9 @@ jobs:
       - name: Doc examples (every cyrius block in the README and guides, and each docs/examples program against its .out)
         run: python3 -I -B scripts/doc_examples.py .
 
+      - name: Reference values of the 3D MPM (tests/mpm3d_rows.cyr is what scripts/reference/mpm3d.py computes)
+        run: python3 -I -B scripts/reference/mpm3d.py .
+
       - name: Fuzz (tests/pravash.fcyr, the JSON readers and the PRAVASH_LOG parser)
         run: cyrius fuzz tests/pravash.fcyr
 

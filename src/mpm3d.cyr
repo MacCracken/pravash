@@ -1,0 +1,703 @@
+# mpm3d.cyr — the material point method in 3D (ADR 0005): MLS-MPM (Hu and others, "A Moving Least Squares Material Point
+# Method with Displacement Discontinuity and Two-Way Rigid Body Coupling", 2018) with quadratic B-spline weights and
+# APIC's affine transfer (Jiang and others, "The Affine Particle-In-Cell Method", 2015). The materials are src/mpm.cyr's
+# `PvConstitutiveLaw`: a weakly compressible fluid, a Neo-Hookean solid, and Drucker–Prager sand after Klár and others
+# ("Drucker-Prager Elastoplasticity for Sand Animation", 2016).
+#
+# It has no counterpart in Rust 1.3.0. What it is held to is a second implementation in 60-digit arithmetic
+# (scripts/reference/mpm3d.py), conservation laws and analytic solutions (tests/mpm3d.tcyr).
+#
+# One step: each particle scatters its mass and momentum, its affine velocity and its stress to 3 × 3 × 3 nodes; the
+# nodes become velocities, with gravity and the walls; each particle gathers its velocity, its affine velocity C and
+# its new deformation gradient F ← (I + dt·C)·F, and moves. Only the nodes that some particle reaches are cleared and
+# updated. The step allocates nothing. The transcendentals are the correctly rounded ones (ADR 0004), and the singular
+# value decomposition needs only + − × ÷ and √, so a step has the same bits on every target.
+
+# A row-major 3 × 3 matrix.
+struct PvMat3 {
+    m00: f64;
+    m01: f64;
+    m02: f64;
+    m10: f64;
+    m11: f64;
+    m12: f64;
+    m20: f64;
+    m21: f64;
+    m22: f64;
+}
+
+# The matrix with (a, b, c) on its diagonal and 0 elsewhere.
+#must_use
+fn PvMat3_diagonal(a: f64, b: f64, c: f64): PvMat3 {
+    var m: PvMat3;
+    m.m00 = a;
+    m.m01 = 0.0;
+    m.m02 = 0.0;
+    m.m10 = 0.0;
+    m.m11 = b;
+    m.m12 = 0.0;
+    m.m20 = 0.0;
+    m.m21 = 0.0;
+    m.m22 = c;
+    return m;
+}
+
+# A typed view of a word (the address of f64s).
+#must_use
+fn _pv_as_f64s(p): *f64 {
+    return p;
+}
+
+# ── the 3 × 3 algebra ───────────────────────────────────────────────────────────────
+
+# det of the nine words at a.
+#must_use
+fn _pv_m3_det(a: *f64): f64 {
+    var c0: f64 = a[4] * a[8] - a[5] * a[7];
+    var c1: f64 = a[3] * a[8] - a[5] * a[6];
+    var c2: f64 = a[3] * a[7] - a[4] * a[6];
+    var r: f64 = (a[0] * c0 - a[1] * c1) + a[2] * c2;
+    return r;
+}
+
+# How many sweeps the decomposition takes at most. It ends after 4 to 6 for any matrix that a step accepts.
+const _PV_M3_SWEEPS = 40;
+
+# F = U·diag(s)·Vᵀ for the matrix at f with det F > 0: u and v nine words each, row-major, s three (> 0, in no order).
+# One-sided Jacobi (Hestenes 1958): columns of F are turned against each other until all are perpendicular, two of them
+# counting as perpendicular when their cosine is at most 2^-52. The turns make V; the columns' lengths are s, and U is
+# the columns over their lengths. u and f may be the same nine words.
+fn _pv_m3_svd(f: *f64, u: *f64, s: *f64, v: *f64) {
+    for (var k = 0; k < 9; k = k + 1) {
+        u[k] = f[k];
+        v[k] = 0.0;
+    }
+    v[0] = 1.0;
+    v[4] = 1.0;
+    v[8] = 1.0;
+    var tiny: f64 = 0x3970000000000000;   # 2^-104, the square of 2^-52
+    for (var sweep = 0; sweep < _PV_M3_SWEEPS; sweep = sweep + 1) {
+        var turned = 0;
+        for (var pair = 0; pair < 3; pair = pair + 1) {
+            var p = pair / 2;             # (0, 1), (0, 2), (1, 2)
+            var q = 1 + (pair + 1) / 2;
+            var up0: f64 = u[p];
+            var up1: f64 = u[3 + p];
+            var up2: f64 = u[6 + p];
+            var uq0: f64 = u[q];
+            var uq1: f64 = u[3 + q];
+            var uq2: f64 = u[6 + q];
+            var a: f64 = up0 * up0 + up1 * up1 + up2 * up2;
+            var b: f64 = uq0 * uq0 + uq1 * uq1 + uq2 * uq2;
+            var g: f64 = up0 * uq0 + up1 * uq1 + up2 * uq2;
+            if (g * g <= tiny * (a * b)) { continue; }
+            turned = 1;
+            var z: f64 = (b - a) / (2.0 * g);
+            var az: f64 = f64_abs(z);
+            var root: f64 = f64_sqrt(1.0 + z * z);
+            var t: f64 = 1.0 / (az + root);
+            if (z < 0.0) { t = -t; }
+            var ct: f64 = f64_sqrt(1.0 + t * t);
+            var c: f64 = 1.0 / ct;
+            var n: f64 = c * t;
+            for (var i = 0; i < 9; i = i + 3) {
+                var x: f64 = u[i + p];
+                var y: f64 = u[i + q];
+                u[i + p] = c * x - n * y;
+                u[i + q] = n * x + c * y;
+                x = v[i + p];
+                y = v[i + q];
+                v[i + p] = c * x - n * y;
+                v[i + q] = n * x + c * y;
+            }
+        }
+        if (turned == 0) { break; }
+    }
+    for (var j = 0; j < 3; j = j + 1) {
+        var l: f64 = f64_sqrt(u[j] * u[j] + u[3 + j] * u[3 + j] + u[6 + j] * u[6 + j]);
+        s[j] = l;
+        u[j] = u[j] / l;
+        u[3 + j] = u[3 + j] / l;
+        u[6 + j] = u[6 + j] / l;
+    }
+    return 0;
+}
+
+# U·diag(s)·Wᵀ into the nine words at out, which are none of the inputs'.
+fn _pv_m3_compose(u: *f64, s: *f64, w: *f64, out: *f64) {
+    for (var i = 0; i < 9; i = i + 3) {
+        var a: f64 = u[i] * s[0];
+        var b: f64 = u[i + 1] * s[1];
+        var c: f64 = u[i + 2] * s[2];
+        for (var j = 0; j < 3; j = j + 1) { out[i + j] = a * w[3 * j] + b * w[3 * j + 1] + c * w[3 * j + 2]; }
+    }
+    return 0;
+}
+
+# ── materials ───────────────────────────────────────────────────────────────────
+
+# The Kirchhoff stress τ = J·σ of a particle with deformation gradient f, affine velocity c and j = det F > 0, into the
+# nine words at out (symmetric, tension positive):
+# - a fluid: J·(K·(J − 1)·I + μ·(C + Cᵀ − ⅔·tr C·I));
+# - Neo-Hookean: μ·(F·Fᵀ − I) + λ·ln J·I;
+# - Drucker–Prager: U·diag(2μ·eᵢ + λ·tr e)·Uᵀ with e = ln s, from F = U·diag(s)·Vᵀ (St. Venant–Kirchhoff in Hencky
+#   strain; the friction angle acts in the projection, not here);
+# NaN for a kind outside the enum.
+fn _pv_mpm3d_kirchhoff(m: *PvConstitutiveLaw, f: *f64, c: *f64, j: f64, out: *f64) {
+    if (m.kind == PV_CONSTITUTIVE_MODEL_FLUID) {
+        var visc: f64 = m.viscosity;
+        var tr: f64 = c[0] + c[4] + c[8];
+        var p: f64 = m.bulk_modulus * (j - 1.0) - visc * (2.0 / 3.0) * tr;
+        for (var i = 0; i < 3; i = i + 1) {
+            for (var k = 0; k < 3; k = k + 1) {
+                var x: f64 = visc * (c[3 * i + k] + c[3 * k + i]);
+                if (i == k) { x = x + p; }
+                out[3 * i + k] = j * x;
+            }
+        }
+        return 0;
+    }
+    if (m.kind == PV_CONSTITUTIVE_MODEL_NEO_HOOKEAN) {
+        var mu0, lam0 = _pv_mpm_lame(m.youngs_modulus, m.poisson_ratio);
+        var mu: f64 = mu0;
+        var lambda: f64 = lam0;
+        var ln_j: f64 = _pv_ln(j);
+        var vol: f64 = lambda * ln_j;
+        for (var i = 0; i < 9; i = i + 3) {
+            for (var k = 0; k < 9; k = k + 3) {
+                var x: f64 = f[i] * f[k] + f[i + 1] * f[k + 1] + f[i + 2] * f[k + 2];
+                if (i == k) {
+                    out[i + k / 3] = mu * (x - 1.0) + vol;
+                } else {
+                    out[i + k / 3] = mu * x;
+                }
+            }
+        }
+        return 0;
+    }
+    if (m.kind == PV_CONSTITUTIVE_MODEL_DRUCKER_PRAGER) {
+        var mu1, lam1 = _pv_mpm_lame(m.youngs_modulus, m.poisson_ratio);
+        var two_mu: f64 = 2.0 * mu1;
+        var lam: f64 = lam1;
+        var u: f64[9];
+        var v: f64[9];
+        var s: f64[3];
+        _pv_m3_svd(f, &u, &s, &v);
+        var e0: f64 = _pv_ln(s[0]);
+        var e1: f64 = _pv_ln(s[1]);
+        var e2: f64 = _pv_ln(s[2]);
+        var lt: f64 = lam * (e0 + e1 + e2);
+        s[0] = two_mu * e0 + lt;
+        s[1] = two_mu * e1 + lt;
+        s[2] = two_mu * e2 + lt;
+        _pv_m3_compose(&u, &s, &u, out);
+        return 0;
+    }
+    var nan: f64 = PV_F64_NAN;
+    for (var k = 0; k < 9; k = k + 1) { out[k] = nan; }
+    return 0;
+}
+
+# The deformation gradient at f (det F > 0) brought back into the Drucker–Prager cone (Klár and others 2016, §4.3), in
+# place. With the Hencky strains e = ln s and ê their deviator: a gradient that expands (tr e > 0) goes to the cone's
+# tip, s = (1, 1, 1); else ê is shortened by Δγ = |ê| + ((3λ + 2μ)/(2μ))·tr e·α, α = √(2/3)·2·sin φ/(3 − sin φ), when
+# Δγ > 0. A gradient inside the cone stays as it is, to the bit.
+fn _pv_mpm3d_dp_project(m: *PvConstitutiveLaw, f: *f64) {
+    var mu0, lam0 = _pv_mpm_lame(m.youngs_modulus, m.poisson_ratio);
+    var mu: f64 = mu0;
+    var lambda: f64 = lam0;
+    var u: f64[9];
+    var v: f64[9];
+    var s: f64[3];
+    var e: f64[3];
+    _pv_m3_svd(f, &u, &s, &v);
+    for (var i = 0; i < 3; i = i + 1) { e[i] = _pv_ln(s[i]); }
+    var tr: f64 = e[0] + e[1] + e[2];
+    if (tr > 0.0) {
+        s[0] = 1.0;
+        s[1] = 1.0;
+        s[2] = 1.0;
+        _pv_m3_compose(&u, &s, &v, f);
+        return 0;
+    }
+    var third: f64 = tr / 3.0;
+    var d0: f64 = e[0] - third;
+    var d1: f64 = e[1] - third;
+    var d2: f64 = e[2] - third;
+    var len: f64 = f64_sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+    var rad: f64 = _pv_to_radians(m.friction_angle);
+    var sin_phi: f64 = _pv_sin(rad);
+    var r23: f64 = f64_sqrt(2.0 / 3.0);
+    var alpha: f64 = r23 * 2.0 * sin_phi / (3.0 - sin_phi);
+    var over: f64 = len + (3.0 * lambda + 2.0 * mu) / (2.0 * mu) * tr * alpha;
+    if (over <= 0.0 || len <= 0.0) { return 0; }
+    var part: f64 = over / len;
+    s[0] = _pv_exp(e[0] - part * d0);
+    s[1] = _pv_exp(e[1] - part * d1);
+    s[2] = _pv_exp(e[2] - part * d2);
+    _pv_m3_compose(&u, &s, &v, f);
+    return 0;
+}
+
+# ── MpmParticle3d ─────────────────────────────────────────────────────────────────
+
+# A particle's MPM state in 3D: its deformation gradient F (the identity at rest), its affine velocity C (the velocity
+# gradient around it, 0 at rest), its material and its reference volume. A fluid's F keeps only its volume,
+# diag(J, 1, 1), after the first step.
+struct PvMpmParticle3d {
+    deformation_grad: PvMat3;
+    affine: PvMat3;
+    model: PvConstitutiveLaw;
+    volume_0: f64;
+}
+
+# The byte offsets of a particle's fields (tests/mpm3d.tcyr pins them).
+const _PV_MPM3D_AFFINE = 72;
+const _PV_MPM3D_MODEL = 144;
+
+# A typed view of a word (an array's address).
+#must_use
+fn _pv_as_mpm3d_particles(p): *PvMpmParticle3d {
+    return p;
+}
+
+# A particle of `model` at rest: F the identity, C zero.
+#must_use
+fn PvMpmParticle3d_new(model: PvConstitutiveLaw, volume_0: f64): PvMpmParticle3d {
+    var p: PvMpmParticle3d;
+    p.deformation_grad = PvMat3_diagonal(1.0, 1.0, 1.0);
+    p.affine = PvMat3_diagonal(0.0, 0.0, 0.0);
+    p.model = model;
+    p.volume_0 = volume_0;
+    return p;
+}
+
+impl PvMpmParticle3d {
+    # det F, the volume ratio J.
+    #must_use
+    fn det_f(self): f64 {
+        var r: f64 = _pv_m3_det(_pv_as_f64s(_pv_addr(self)));
+        return r;
+    }
+
+    # The Cauchy stress, tension positive: `_pv_mpm3d_kirchhoff` over J. NaN when det F is not finite and > 0.
+    #must_use
+    fn stress(self): PvMat3 {
+        var base = _pv_addr(self);
+        var out: PvMat3;
+        var o: *f64 = _pv_as_f64s(&out);
+        var j: f64 = _pv_m3_det(_pv_as_f64s(base));
+        if (f64_is_finite(j) == 0 || j <= 0.0) {
+            var nan: f64 = PV_F64_NAN;
+            for (var k = 0; k < 9; k = k + 1) { o[k] = nan; }
+            return out;
+        }
+        var c: *f64 = _pv_as_f64s(base + _PV_MPM3D_AFFINE);
+        _pv_mpm3d_kirchhoff(_pv_as_law(base + _PV_MPM3D_MODEL), _pv_as_f64s(base), c, j, o);
+        for (var k = 0; k < 9; k = k + 1) { o[k] = o[k] / j; }
+        return out;
+    }
+}
+
+# ── MpmSolver3d ──────────────────────────────────────────────────────────────────
+
+# The 3D solver: nx × ny × nz nodes of spacing dx, and for each node its mass and its momentum, then velocity (four
+# slots of `nodes`; x runs fastest, then y). Particles live in [dx, (nx − 2)·dx] on each axis: the outermost layer of
+# cells is the wall. A wall pushes and never pulls: what moves away from it comes away. wall_friction is Coulomb's
+# coefficient there: 0, the default, lets everything slip.
+struct PvMpmSolver3d {
+    nx;
+    ny;
+    nz;
+    dx: f64;
+    wall_friction: f64;
+    nodes: PvColumn;
+}
+
+# The solver's column, by its byte offset (tests/mpm3d.tcyr pins the layout).
+#must_use
+fn _pv_mpm3d_nodes(s): *PvColumn {
+    return _pv_as_columns(_pv_addr(s) + 40);
+}
+
+# Releases the nodes; the solver's size is 0 then, which `step` refuses.
+fn PvMpmSolver3d_drop(s: *PvMpmSolver3d) {
+    var c: *PvColumn = _pv_mpm3d_nodes(s);
+    c.drop();
+    s.nx = 0;
+    s.ny = 0;
+    s.nz = 0;
+    return 0;
+}
+
+# A solver of nx × ny × nz nodes into *out: Ok(0), or PV_ERR_INVALID_GRID_RESOLUTION for a count below 4 or more nodes
+# than can be numbered, PV_ERR_INVALID_PARAMETER for a spacing outside [1e-100, 1e100], PV_ERR_OUT_OF_MEMORY. On an
+# error *out holds no storage.
+#must_use
+fn PvMpmSolver3d_new(nx, ny, nz, dx: f64, out: *PvMpmSolver3d): Result {
+    var c: *PvColumn = _pv_mpm3d_nodes(out);
+    out.nx = 0;
+    out.ny = 0;
+    out.nz = 0;
+    out.dx = dx;
+    out.wall_friction = 0.0;
+    c.data = 0;
+    c.len = 0;
+    c.cap = 0;
+    if (nx < 4 || ny < 4 || nz < 4) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
+    if (_pv_mpm3d_spacing_ok(dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+    var most = 288230376151711743;        # 2^58 − 1 nodes of 32 bytes
+    if (nx > most / ny || nx * ny > most / nz) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
+    if (c.resize(nx * ny * nz * 4, 0) == 0) { return Err(PV_ERR_OUT_OF_MEMORY); }
+    out.nx = nx;
+    out.ny = ny;
+    out.nz = nz;
+    return Ok(0);
+}
+
+# 1 when dx is a spacing whose square and its inverse are numbers: in [1e-100, 1e100] (a NaN isn't).
+#must_use
+fn _pv_mpm3d_spacing_ok(dx: f64): i64 {
+    var lo: f64 = 0x2B2BFF2EE48E0530;     # 1e-100
+    var hi: f64 = 0x54B249AD2594C37D;     # 1e100
+    if (dx >= lo && dx <= hi) { return 1; }
+    return 0;
+}
+
+# 1 when nx × ny × nz nodes of four slots fill a column of len slots, without a product that overflows.
+#must_use
+fn _pv_mpm3d_fits(nx, ny, nz, len): i64 {
+    if (nx < 4 || ny < 4 || nz < 4) { return 0; }
+    var total = len / 4;
+    if (nx > total / ny || nx * ny > total / nz) { return 0; }
+    if (nx * ny * nz * 4 != len) { return 0; }
+    return 1;
+}
+
+# 1 when the nine words at a are all finite.
+#must_use
+fn _pv_m3_finite(a: *f64): i64 {
+    for (var k = 0; k < 9; k = k + 1) {
+        if (f64_is_finite(a[k]) == 0) { return 0; }
+    }
+    return 1;
+}
+
+# 1 when lo ≤ x ≤ (n − 2)·dx with lo = dx (a NaN isn't).
+#must_use
+fn _pv_mpm3d_inside(x: f64, n, dx: f64): i64 {
+    var hi: f64 = f64_from(n - 2) * dx;
+    if (x >= dx && x <= hi) { return 1; }
+    return 0;
+}
+
+# The three quadratic B-spline weights of a particle at x/dx = g on one axis into w, and the distances of the three
+# nodes from it, in cells, into d. Returns the first node.
+fn _pv_mpm3d_axis(g: f64, w: *f64, d: *f64): i64 {
+    var first = f64_to(g - 0.5);          # g ≥ 1, so this rounds down
+    var r: f64 = g - f64_from(first);     # in [0.5, 1.5)
+    var a: f64 = 1.5 - r;
+    var b: f64 = r - 1.0;
+    var c: f64 = r - 0.5;
+    w[0] = 0.5 * a * a;
+    w[1] = 0.75 - b * b;
+    w[2] = 0.5 * c * c;
+    d[0] = -r;
+    d[1] = 1.0 - r;
+    d[2] = 2.0 - r;
+    return first;
+}
+
+# The velocity at v (three words) of a node against a wall whose outward direction is `sign` on `axis`: the part that
+# goes outward is taken away, and friction mu takes up to mu times as much from the part along the wall.
+fn _pv_mpm3d_wall(v: *f64, axis, sign: f64, mu: f64) {
+    var out: f64 = v[axis] * sign;
+    if (!(out > 0.0)) { return 0; }
+    v[axis] = 0.0;
+    if (mu <= 0.0) { return 0; }
+    var a = (axis + 1) % 3;
+    var b = (axis + 2) % 3;
+    var along: f64 = f64_sqrt(v[a] * v[a] + v[b] * v[b]);
+    var most: f64 = mu * out;
+    if (along <= most) {
+        v[a] = 0.0;
+        v[b] = 0.0;
+        return 0;
+    }
+    var left: f64 = 1.0 - most / along;
+    v[a] = v[a] * left;
+    v[b] = v[b] * left;
+    return 0;
+}
+
+impl PvMpmSolver3d {
+    # Ok(0) when a step can begin: the solver holds its nodes (PV_ERR_INVALID_GRID_RESOLUTION), also after its public
+    # fields were written to, and its spacing and its friction are ones it can work with; dt is finite and > 0
+    # (PV_ERR_INVALID_TIMESTEP); as many states as particles; and for each particle a valid model, a finite volume and
+    # mass > 0, a finite velocity, affine velocity and F, det F in [1e-4, 1e4], and a place inside the walls
+    # (PV_ERR_INVALID_PARAMETER).
+    #must_use
+    fn check(self, ps: *PvFluidParticle, n, mpm: *PvMpmParticle3d, nm, dt: f64): Result {
+        var c: *PvColumn = _pv_mpm3d_nodes(self);
+        if (_pv_mpm3d_fits(self.nx, self.ny, self.nz, c.len) == 0) { return Err(PV_ERR_INVALID_GRID_RESOLUTION); }
+        if (_pv_mpm3d_spacing_ok(self.dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+        if (f64_is_finite(dt) == 0 || dt <= 0.0) { return Err(PV_ERR_INVALID_TIMESTEP); }
+        if (n != nm || n < 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+        var mu: f64 = self.wall_friction;
+        if (!(mu >= 0.0) || f64_is_finite(mu) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+        for (var i = 0; i < n; i = i + 1) {
+            var p: *PvFluidParticle = ps + i;
+            var s: *PvMpmParticle3d = mpm + i;
+            var at = _pv_addr(s);
+            var vt, vv = constitutive_model_validate(_pv_as_law(at + _PV_MPM3D_MODEL));
+            if (is_err_result(vt) == 1) { return Err(vv); }
+            if (!(s.volume_0 > 0.0) || f64_is_finite(s.volume_0) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+            if (!(p.mass > 0.0) || f64_is_finite(p.mass) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+            if (f64_is_finite(p.velocity.x) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+            if (f64_is_finite(p.velocity.y) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+            if (f64_is_finite(p.velocity.z) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+            if (_pv_mpm3d_inside(p.position.x, self.nx, self.dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+            if (_pv_mpm3d_inside(p.position.y, self.ny, self.dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+            if (_pv_mpm3d_inside(p.position.z, self.nz, self.dx) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+            if (_pv_m3_finite(_pv_as_f64s(at)) == 0 || _pv_m3_finite(_pv_as_f64s(at + _PV_MPM3D_AFFINE)) == 0) {
+                return Err(PV_ERR_INVALID_PARAMETER);
+            }
+            if (_pv_mpm3d_volume_ok(_pv_m3_det(_pv_as_f64s(at))) == 0) { return Err(PV_ERR_INVALID_PARAMETER); }
+        }
+        return Ok(0);
+    }
+
+    # One step of the n particles at ps with their states at mpm (nm of them) under `gravity` over dt:
+    # 1. `check`, whose errors leave everything as it was;
+    # 2. particles to nodes: mass w·m, momentum w·(m·v + (m·C − dt·V₀·(4/dx²)·τ)·(xᵢ − x));
+    # 3. nodes: v = momentum/mass + g·dt; at the walls (the two outermost layers of nodes on each side) nothing goes
+    #    outward, and wall_friction acts, x before y before z. A node that is not finite is Err(PV_ERR_DIVERGED), and
+    #    the particles are as they were;
+    # 4. nodes to particles: v = Σ w·vᵢ, C = (4/dx²)·Σ w·vᵢ ⊗ (xᵢ − x), F ← (I + dt·C)·F, sand brought back into its
+    #    cone; x += v·dt, kept inside the walls with the outward velocity taken away.
+    # Ok(0), or Err(PV_ERR_DIVERGED) when a particle's det F left [1e-4, 1e4] (dt was too long): the particles then hold
+    # that step's result, and no further step takes them. dt is the caller's choice: in a step no
+    # particle should cross more than a part of a cell, nor should sound, which runs at √((λ + 2μ)/ρ) in a solid and
+    # √(K/ρ) in a fluid.
+    #must_use
+    fn step(self, ps: *PvFluidParticle, n, mpm: *PvMpmParticle3d, nm, gravity: PvVec3, dt: f64): Result {
+        var trace = _pv_span(_PV_LOG_MPM, "mpm3d::step", "n", n, 0, 0, 0, 0);
+        var ct, cv = self.check(ps, n, mpm, nm, dt);
+        if (is_err_result(ct) == 1) { _pv_span_end(trace); return Err(cv); }
+        if (n == 0) { _pv_span_end(trace); return Ok(0); }
+        var nodes: *PvColumn = _pv_mpm3d_nodes(self);
+        var grid = nodes.data;
+        var nx = self.nx;
+        var ny = self.ny;
+        var nz = self.nz;
+        var row = nx * 32;                # bytes from a node to the next in y
+        var layer = nx * ny * 32;         # and in z
+        var dx: f64 = self.dx;
+        var inv: f64 = 1.0 / dx;
+        var four: f64 = 4.0 * inv * inv;
+        var wx: f64[3];
+        var wy: f64[3];
+        var wz: f64[3];
+        var ex: f64[3];
+        var ey: f64[3];
+        var ez: f64[3];
+        # The box of nodes that some particle reaches.
+        var x0 = nx;
+        var y0 = ny;
+        var z0 = nz;
+        var x1 = 0;
+        var y1 = 0;
+        var z1 = 0;
+        for (var i = 0; i < n; i = i + 1) {
+            var p: *PvFluidParticle = ps + i;
+            var bx = f64_to(p.position.x * inv - 0.5);
+            var by = f64_to(p.position.y * inv - 0.5);
+            var bz = f64_to(p.position.z * inv - 0.5);
+            if (bx < x0) { x0 = bx; }
+            if (by < y0) { y0 = by; }
+            if (bz < z0) { z0 = bz; }
+            if (bx > x1) { x1 = bx; }
+            if (by > y1) { y1 = by; }
+            if (bz > z1) { z1 = bz; }
+        }
+        x1 = x1 + 3;
+        y1 = y1 + 3;
+        z1 = z1 + 3;
+        for (var k = z0; k < z1; k = k + 1) {
+            for (var j = y0; j < y1; j = j + 1) { memset(grid + k * layer + j * row + x0 * 32, 0, (x1 - x0) * 32); }
+        }
+        # Particles to nodes.
+        var tau: f64[9];
+        for (var i = 0; i < n; i = i + 1) {
+            var p: *PvFluidParticle = ps + i;
+            var s: *PvMpmParticle3d = mpm + i;
+            var at = _pv_addr(s);
+            var f: *f64 = _pv_as_f64s(at);
+            var c: *f64 = _pv_as_f64s(at + _PV_MPM3D_AFFINE);
+            var bx = _pv_mpm3d_axis(p.position.x * inv, &wx, &ex);
+            var by = _pv_mpm3d_axis(p.position.y * inv, &wy, &ey);
+            var bz = _pv_mpm3d_axis(p.position.z * inv, &wz, &ez);
+            _pv_mpm3d_kirchhoff(_pv_as_law(at + _PV_MPM3D_MODEL), f, c, _pv_m3_det(f), &tau);
+            var mass: f64 = p.mass;
+            var push: f64 = -(dt * s.volume_0 * four);
+            for (var a = 0; a < 9; a = a + 1) { tau[a] = (mass * c[a] + push * tau[a]) * dx; }   # per cell of distance
+            var mx: f64 = mass * p.velocity.x;
+            var my: f64 = mass * p.velocity.y;
+            var mz: f64 = mass * p.velocity.z;
+            for (var k = 0; k < 3; k = k + 1) {
+                var zx: f64 = mx + tau[2] * ez[k];
+                var zy: f64 = my + tau[5] * ez[k];
+                var zz: f64 = mz + tau[8] * ez[k];
+                for (var j = 0; j < 3; j = j + 1) {
+                    var yx: f64 = zx + tau[1] * ey[j];
+                    var yy: f64 = zy + tau[4] * ey[j];
+                    var yz: f64 = zz + tau[7] * ey[j];
+                    var wyz: f64 = wz[k] * wy[j];
+                    var g: *f64 = _pv_as_f64s(grid + (bz + k) * layer + (by + j) * row + bx * 32);
+                    for (var h = 0; h < 3; h = h + 1) {
+                        var w: f64 = wyz * wx[h];
+                        g[0] = g[0] + w * mass;
+                        g[1] = g[1] + w * (yx + tau[0] * ex[h]);
+                        g[2] = g[2] + w * (yy + tau[3] * ex[h]);
+                        g[3] = g[3] + w * (yz + tau[6] * ex[h]);
+                        g = g + 4;
+                    }
+                }
+            }
+        }
+        # Nodes: momentum to velocity, gravity, the walls.
+        var gx: f64 = gravity.x * dt;
+        var gy: f64 = gravity.y * dt;
+        var gz: f64 = gravity.z * dt;
+        var mu: f64 = self.wall_friction;
+        for (var k = z0; k < z1; k = k + 1) {
+            for (var j = y0; j < y1; j = j + 1) {
+                var g: *f64 = _pv_as_f64s(grid + k * layer + j * row + x0 * 32);
+                for (var i = x0; i < x1; i = i + 1) {
+                    if (g[0] > 0.0) {
+                        var one: f64 = 1.0 / g[0];
+                        g[1] = g[1] * one + gx;
+                        g[2] = g[2] * one + gy;
+                        g[3] = g[3] * one + gz;
+                        var v: *f64 = g + 1;
+                        if (i <= 1) { _pv_mpm3d_wall(v, 0, -1.0, mu); }
+                        if (i >= nx - 2) { _pv_mpm3d_wall(v, 0, 1.0, mu); }
+                        if (j <= 1) { _pv_mpm3d_wall(v, 1, -1.0, mu); }
+                        if (j >= ny - 2) { _pv_mpm3d_wall(v, 1, 1.0, mu); }
+                        if (k <= 1) { _pv_mpm3d_wall(v, 2, -1.0, mu); }
+                        if (k >= nz - 2) { _pv_mpm3d_wall(v, 2, 1.0, mu); }
+                        if (f64_is_finite(v[0]) == 0 || f64_is_finite(v[1]) == 0 || f64_is_finite(v[2]) == 0) {
+                            _pv_span_end(trace);
+                            return Err(PV_ERR_DIVERGED);
+                        }
+                    }
+                    g = g + 4;
+                }
+            }
+        }
+        # Nodes to particles.
+        var whole = 1;
+        var b: f64[9];
+        var nf: f64[9];
+        for (var i = 0; i < n; i = i + 1) {
+            var p: *PvFluidParticle = ps + i;
+            var s: *PvMpmParticle3d = mpm + i;
+            var at = _pv_addr(s);
+            var bx = _pv_mpm3d_axis(p.position.x * inv, &wx, &ex);
+            var by = _pv_mpm3d_axis(p.position.y * inv, &wy, &ey);
+            var bz = _pv_mpm3d_axis(p.position.z * inv, &wz, &ez);
+            var vx: f64 = 0.0;
+            var vy: f64 = 0.0;
+            var vz: f64 = 0.0;
+            for (var a = 0; a < 9; a = a + 1) { b[a] = 0.0; }
+            for (var k = 0; k < 3; k = k + 1) {
+                for (var j = 0; j < 3; j = j + 1) {
+                    var wyz: f64 = wz[k] * wy[j];
+                    var g: *f64 = _pv_as_f64s(grid + (bz + k) * layer + (by + j) * row + bx * 32);
+                    # A row of three nodes: its velocity and its first moment along x.
+                    var rx: f64 = 0.0;
+                    var ry: f64 = 0.0;
+                    var rz: f64 = 0.0;
+                    for (var h = 0; h < 3; h = h + 1) {
+                        var w: f64 = wyz * wx[h];
+                        var qx: f64 = w * g[1];
+                        var qy: f64 = w * g[2];
+                        var qz: f64 = w * g[3];
+                        rx = rx + qx;
+                        ry = ry + qy;
+                        rz = rz + qz;
+                        b[0] = b[0] + qx * ex[h];
+                        b[3] = b[3] + qy * ex[h];
+                        b[6] = b[6] + qz * ex[h];
+                        g = g + 4;
+                    }
+                    vx = vx + rx;
+                    vy = vy + ry;
+                    vz = vz + rz;
+                    b[1] = b[1] + rx * ey[j];
+                    b[4] = b[4] + ry * ey[j];
+                    b[7] = b[7] + rz * ey[j];
+                    b[2] = b[2] + rx * ez[k];
+                    b[5] = b[5] + ry * ez[k];
+                    b[8] = b[8] + rz * ez[k];
+                }
+            }
+            var c: *f64 = _pv_as_f64s(at + _PV_MPM3D_AFFINE);
+            var f: *f64 = _pv_as_f64s(at);
+            var scale: f64 = 4.0 * inv;   # (4/dx²), and the distances are in cells
+            for (var a = 0; a < 9; a = a + 1) { c[a] = scale * b[a]; }
+            var law: *PvConstitutiveLaw = _pv_as_law(at + _PV_MPM3D_MODEL);
+            for (var a = 0; a < 9; a = a + 1) { b[a] = dt * c[a]; }
+            b[0] = 1.0 + b[0];
+            b[4] = 1.0 + b[4];
+            b[8] = 1.0 + b[8];
+            if (law.kind == PV_CONSTITUTIVE_MODEL_FLUID) {
+                var was: f64 = _pv_m3_det(f);
+                var grown: f64 = _pv_m3_det(&b);
+                s.deformation_grad = PvMat3_diagonal(was * grown, 1.0, 1.0);
+            } else {
+                for (var a = 0; a < 9; a = a + 3) {
+                    for (var e = 0; e < 3; e = e + 1) {
+                        nf[a + e] = b[a] * f[e] + b[a + 1] * f[3 + e] + b[a + 2] * f[6 + e];
+                    }
+                }
+                for (var a = 0; a < 9; a = a + 1) { f[a] = nf[a]; }
+            }
+            if (_pv_mpm3d_volume_ok(_pv_m3_det(f)) == 0) {
+                whole = 0;
+            } elif (law.kind == PV_CONSTITUTIVE_MODEL_DRUCKER_PRAGER) {
+                _pv_mpm3d_dp_project(law, f);
+            }
+            var hx: f64 = f64_from(nx - 2) * dx;
+            var hy: f64 = f64_from(ny - 2) * dx;
+            var hz: f64 = f64_from(nz - 2) * dx;
+            var x: f64 = p.position.x + dt * vx;
+            var y: f64 = p.position.y + dt * vy;
+            var z: f64 = p.position.z + dt * vz;
+            if (x < dx) { x = dx; vx = _pv_max(vx, 0.0); }
+            if (y < dx) { y = dx; vy = _pv_max(vy, 0.0); }
+            if (z < dx) { z = dx; vz = _pv_max(vz, 0.0); }
+            if (x > hx) { x = hx; vx = _pv_min(vx, 0.0); }
+            if (y > hy) { y = hy; vy = _pv_min(vy, 0.0); }
+            if (z > hz) { z = hz; vz = _pv_min(vz, 0.0); }
+            p.position.x = x;
+            p.position.y = y;
+            p.position.z = z;
+            p.velocity.x = vx;
+            p.velocity.y = vy;
+            p.velocity.z = vz;
+        }
+        _pv_span_end(trace);
+        if (whole == 0) { return Err(PV_ERR_DIVERGED); }
+        return Ok(0);
+    }
+}
+
+# 1 when a volume ratio is one that a step works with: in [1e-4, 1e4] (a NaN isn't).
+#must_use
+fn _pv_mpm3d_volume_ok(j: f64): i64 {
+    var lo: f64 = 0x3F1A36E2EB1C432D;     # 1e-4
+    var hi: f64 = 10000.0;
+    if (j >= lo && j <= hi) { return 1; }
+    return 0;
+}

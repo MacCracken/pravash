@@ -1952,6 +1952,51 @@ fn bench_mpm_c() {
     return 0;
 }
 
+# One step of a block of 512 particles of `law` on a 16 × 16 × 16 solver (dx 0.05), the particles and their states
+# copied in before each, as `_bench_mpm` does in 2D. No Rust counterpart (ADR 0005).
+fn _bench_mpm3d(name, law: PvConstitutiveLaw) {
+    var n = 512;
+    var h: f64 = 0.025;
+    var v0: f64 = h * h * h;
+    var ps: *PvFluidParticle = _pv_as_particles(fl_alloc(2 * n * sizeof(PvFluidParticle)));
+    var ms: *PvMpmParticle3d = _pv_as_mpm3d_particles(fl_alloc(2 * n * sizeof(PvMpmParticle3d)));
+    for (var i = 0; i < n; i = i + 1) {
+        var x: f64 = 0.3 + (f64_from(i % 8) + 0.5) * h;
+        var y: f64 = 0.05 + (f64_from(i / 8 % 8) + 0.5) * h;
+        var z: f64 = 0.3 + (f64_from(i / 64) + 0.5) * h;
+        var p: PvFluidParticle = PvFluidParticle_new(PvVec3_new(x, y, z), 1000.0 * v0);
+        var m: PvMpmParticle3d = PvMpmParticle3d_new(law, v0);
+        m.deformation_grad = PvMat3_diagonal(1.0, 0.99, 1.0);
+        memcpy(ps + i, &p, sizeof(PvFluidParticle));
+        memcpy(ms + i, &m, sizeof(PvMpmParticle3d));
+    }
+    var s: PvMpmSolver3d;
+    var nt, nv = PvMpmSolver3d_new(16, 16, 16, 0.05, &s);
+    var g: PvVec3 = PvVec3_new(0.0, -9.81, 0.0);
+    var b = bench_new(name);
+    bench_batch_start(b);
+    for (var k = 0; k < 20; k = k + 1) {
+        memcpy(ps + n, ps, n * sizeof(PvFluidParticle));
+        memcpy(ms + n, ms, n * sizeof(PvMpmParticle3d));
+        var t, v = s.step(ps + n, n, ms + n, n, g, 0.001);
+        g_sink = g_sink ^ t;
+    }
+    bench_batch_stop(b, 20);
+    bench_report(b);
+    PvMpmSolver3d_drop(&s);
+    fl_free(ms);
+    fl_free(ps);
+    return 0;
+}
+
+# The 3D MPM rows: a block of each material.
+fn bench_mpm3d() {
+    _bench_mpm3d("mpm3d/elastic_512", PvConstitutiveLaw_neo_hookean(10000.0, 0.3));
+    _bench_mpm3d("mpm3d/sand_512", PvConstitutiveLaw_drucker_prager(10000.0, 0.3, 30.0));
+    _bench_mpm3d("mpm3d/fluid_512", PvConstitutiveLaw_fluid(1000.0, 0.0));
+    return 0;
+}
+
 # compute_a/*: against scripts/probes/rust/src/bin/bench_compute_a.rs (bodies in its header): the packing of 1,000
 # particles, the closed-form derivatives, the autodiff gradient of the poly6 kernel, and an `SphKernelParams` read.
 
@@ -2300,6 +2345,7 @@ fn main(): i64 {
     bench_coupling_a();
     bench_coupling_b();
     bench_mpm_c();
+    bench_mpm3d();
     bench_compute_a();
     bench_logging_b();
     bench_debug_d();

@@ -46,6 +46,7 @@ python3 -I -B scripts/golden/validate.py .           # recompute every row of th
 python3 -I -B scripts/golden/validate.py . --write   # regenerate the derived rows (.cr.tsv, .d3.tsv, .d30.tsv; MPFR)
 python3 -I -B scripts/golden/probe_tables.py .       # generated constants compile to 1.3.0's bits
 python3 -I -B scripts/golden/cr_sweep.py .           # the correctly rounded math vs MPFR beyond the corpus
+python3 -I -B scripts/reference/mpm3d.py .           # the 3D MPM's expected values are what 60 digits give (in CI)
 ```
 
 The golden corpus (`tests/golden/`) is frozen at 2.0.0 ([`scripts/golden/README.md`](scripts/golden/README.md)).

@@ -19,6 +19,19 @@ work yet. They are recorded so the compiler, ganita and hisab can see where prav
 slow row is a finding to file, with its numbers, not a reason to change the port.
 
 
+## 2.2.0: the 3D material point method
+
+No Rust counterpart (ADR 0005). One step on 16 × 16 × 16 nodes (dx 0.05, dt 1e-3), the particles and their states copied in
+before each; the best of three runs beside the 2D rows from the same runs, on a machine with a load of 10 on 16 threads.
+
+| Row | A step | A particle | 2D row | A particle |
+|---|---|---|---|---|
+| `mpm3d/elastic_512` | 1.07 ms | 2.1 µs | `mpm_c/elastic_81`, 34.5 µs | 0.43 µs |
+| `mpm3d/sand_512` | 1.55 ms | 3.0 µs | `mpm_c/sand_80`, 100 µs | 1.3 µs |
+| `mpm3d/fluid_512` | 1.03 ms | 2.0 µs | `mpm_c/fluid_144`, 50.0 µs | 0.35 µs |
+
+A particle reaches 27 nodes in place of 4. Sand costs less extra than the others: its 3 × 3 decomposition needs no angles.
+
 ## 2.1.0: Cyrius against 2.0.1
 
 2.0.1 built by cyrius 6.7.18 and 2.1.0 built by 6.7.24, each with its own stdlib. Both programs run at the same time on

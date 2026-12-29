@@ -5,7 +5,8 @@
 
 ## Version
 
-**2.1.0** (`VERSION`), ready to tag (2026-12-24): cyrius 6.7.24, seven stand-ins converted to the stdlib, ganita and
+**2.2.0** (`VERSION`), ready to tag (2026-12-28): the material point method in 3D (`src/mpm3d.cyr`, ADR 0005), asked for by
+tawami. 2.1.0 (2026-12-24, tag `2.1.0`): cyrius 6.7.24, seven stand-ins converted to the stdlib, ganita and
 bayan, two repairs of the shallow-water step, and serde_json's JSON text. 2.0.1, the hardening release (CLAUDE.md's
 P(-1) pass), was released 2026-11-13. 2.0.0, the Cyrius library, was released 2026-11-13 (tag `2.0.0`, commit
 `0f2b054`). `cyrius.cyml` reads the version through `version = "${file:VERSION}"`, and the release workflow checks
@@ -52,7 +53,7 @@ Plan of record: [`pravash-port-plan.md`](pravash-port-plan.md).
   `src/par.cyr`,
   `src/grid_solve.cyr`, `src/grid.cyr`, `src/mac_grid.cyr`, `src/k_epsilon.cyr`, `src/vof.cyr`, `src/phase_field.cyr`,
   `src/sph_kernels.cyr`, `src/neighbor.cyr`, `src/sph_fns.cyr`, `src/sph.cyr`, `src/sph_pcisph.cyr`,
-  `src/sph_dfsph.cyr`, `src/sph_multiphase.cyr`, `src/coupling.cyr`, `src/flip.cyr`, `src/mpm.cyr`, `src/compute.cyr`,
+  `src/sph_dfsph.cyr`, `src/sph_multiphase.cyr`, `src/coupling.cyr`, `src/flip.cyr`, `src/mpm.cyr`, `src/mpm3d.cyr` (2.2.0, no Rust counterpart), `src/compute.cyr`,
   `src/str_debug_data.cyr` (generated), `src/ai.cyr`, `src/json.cyr` and `src/debug.cyr`, bundled as
   `dist/pravash.cyr`; `src/compute_ad.cyr` outside the bundle (a consumer includes it
   and declares hisab); the scaffold's `src/main.cyr` stub.
@@ -90,6 +91,9 @@ Plan of record: [`pravash-port-plan.md`](pravash-port-plan.md).
       refusals, the FLIP solver's construction, APIC resizing, divergence path and flat heap): 108 checks;
     - `tests/mpm.tcyr`: all 13 of `mpm.rs`, and four Cyrius-only groups (the layouts, the refusals with nothing
       changed, the det(F) clamp, the flat heap): 44 checks;
+    - `tests/mpm3d.tcyr` (Cyrius-only, 2.2.0): the 3D solver against `scripts/reference/mpm3d.py`'s 60 digits
+      (`tests/mpm3d_rows.cyr`, checked in CI), the conservation laws, four cases with a formula, the refusals, the flat heap:
+      107 checks;
     - `tests/compute.tcyr`: all 11 of `compute.rs`, and Cyrius-only groups (the layouts, f32 rounding, the op
       names, a backend through `dyn`, autodiff against analytical gradients and on a growing tape, finite differences,
       the f32 reads, the two clones, the tapes' memory), and Rust's four `ignore`d doc examples, run (M8 part a): 152
@@ -106,7 +110,7 @@ Plan of record: [`pravash-port-plan.md`](pravash-port-plan.md).
     grid, vof, phase_field, sph, coupling, mpm, compute, ai and logging. 625 items ok, 0 missing, 0 pending: the
     public items, the 7 trait methods and all 157 derives (M8 part d added the 35 types' Debug; `PravashError`'s is an
     exception). The reverse direction: 501 public Cyrius names, 386 Rust items and 115 Cyrius-only by 18 rules.
-  - `scripts/doc_examples.py` (M8 part c, in CI): 15 blocks and programs, all running (the README's Quick Start, 11
+  - `scripts/doc_examples.py` (M8 part c, in CI): 16 blocks and programs, all running (the README's two, 11
     in the migration guide, Rust's three examples against their `.out`). The `.out` files were derived at 2.0.0 and
     are frozen.
   - **The Rust-test ledger** ([`rust-test-ledger.md`](rust-test-ledger.md), M8 part a; the 2.0.0 record): all 405 Rust
@@ -115,7 +119,7 @@ Plan of record: [`pravash-port-plan.md`](pravash-port-plan.md).
   - `tests/pravash.fcyr` (M8 part e, `cyrius fuzz`, in CI): the 22 JSON readers on 13,200 mutated documents (2,102
     accepted, 1,582 before 2.1.0; each written and read back to the same text, each small solver stepped) and the
     `PRAVASH_LOG` parser on 40,000 strings; no invariant broken. The scaffold's `tests/pravash.tcyr` smoke test is gone.
-  - Every suite passes on x86_64 ELF, x86_64 PE and aarch64: 1,755 checks in 19 suites (1,752 on PE), beside the
+  - Every suite passes on x86_64 ELF, x86_64 PE and aarch64: 1,862 checks in 20 suites (1,859 on PE), beside the
     corpus. 2.0.1 had 1,480 in 18; the 1,499 it is recorded with counts its 19 files too.
   - `scripts/golden/cr_sweep.py` (2.1.0, local): 209,062 random inputs of the eight correctly rounded functions
     against MPFR 4.2.2, 0 differences.

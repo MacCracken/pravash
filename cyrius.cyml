@@ -90,6 +90,7 @@ modules = [
     "src/coupling.cyr",
     "src/flip.cyr",
     "src/mpm.cyr",
+    "src/mpm3d.cyr",
     "src/compute.cyr",
     "src/str_debug_data.cyr",
     "src/ai.cyr",

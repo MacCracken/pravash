@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-28
+
+The material point method in 3D, with smooth weights and a transfer that keeps momentum. Nothing that was there changes:
+no name, no layout, and no bit of the golden corpus.
+
+### Added
+- **mpm3d** ([ADR 0005](docs/adr/0005-the-3d-material-point-method.md)): `PvMpmSolver3d`, `PvMpmParticle3d` and `PvMat3`,
+  beside the 2D solver, with its materials (`PvConstitutiveLaw`). It is new, not ported: Rust 1.3.0 has no 3D MPM.
+  - MLS-MPM with quadratic B-spline weights and APIC's affine transfer. A block that spins for a turn keeps its momentum and
+    its angular momentum to 2e-13, and 99.8 % of its energy.
+  - A fluid's viscosity acts. In the 2D solver it is checked and not used.
+  - `wall_friction`, Coulomb's coefficient at the walls. A block with 0.3 slides 0.381 m from 1.5 m/s; the formula says 0.382.
+  - A step refuses what is not finite, has no mass or lies in the wall, before anything changes, and says
+    `PV_ERR_DIVERGED` when it was too long. It takes no heap.
+  - The same bits on x86_64 Linux, x86_64 Windows and aarch64.
+- **scripts/reference/mpm3d.py**: the second implementation it is held to, in 60-digit arithmetic, with Python's standard
+  library only. It writes the expected values of `tests/mpm3d.tcyr`, and CI checks that they are current. After four steps
+  no place, velocity or gradient differs from it by more than 2e-15.
+- **Tests:** `tests/mpm3d.tcyr`, 107 checks: the reference, the conservation laws, free fall, sliding friction, the swing of a
+  column under its own weight, a whirl slowed by viscosity on two grids, the refusals. 1,862 checks in 20 suites now.
+- **Benchmarks:** `mpm3d/elastic_512`, `sand_512` and `fluid_512`: 1.07, 1.55 and 1.03 ms a step, 2.0 to 3.0 µs a particle
+  ([the record](docs/benchmarks-rust-v-cyrius.md)).
+
 ## [2.1.0] - 2026-12-24
 
 cyrius 6.7.24, and what it brings: pravash's own copies of the correctly rounded functions, the stable sort, the fmod

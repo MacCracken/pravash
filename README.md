@@ -40,6 +40,9 @@ records the decisions, and [`state.md`](docs/development/state.md) the current s
 - **Coupling and MPM:** rigid spheres and boxes in a particle fluid (drag, added mass, two-way forces), a FLIP/PIC
   and APIC solver with a particle level set, and a material point method solver with fluid, neo-Hookean and
   Drucker–Prager materials.
+- **MPM in 3D** (since 2.2.0, not in the Rust crate): the same three materials with quadratic weights and the affine
+  transfer, which keep linear and angular momentum; viscosity; walls with friction. Four steps agree with a second
+  implementation in 60-digit arithmetic to 2e-15 ([ADR 0005](docs/adr/0005-the-3d-material-point-method.md)).
 - **The rest of Rust's crate:** buoyancy, drag and flow regimes; point, Lamb–Oseen and Rankine vortices; the bridge
   conversions for pavan, ushma and goonj; a GPU-agnostic compute interface with packed f32 buffers and kernel
   derivatives; the daimon and hoosh endpoint configs; tracing and Chrome-trace profiling through sakshi.
@@ -60,11 +63,11 @@ Declare it in your `cyrius.cyml`; `cyrius deps` vendors it with the stdlib modul
 ```toml
 [deps.pravash]
 git = "https://github.com/MacCracken/pravash.git"
-tag = "2.1.0"
+tag = "2.2.0"
 modules = ["dist/pravash.cyr"]
 ```
 
-pravash 2.1 needs cyrius 6.7.23 or later: it asks for the stdlib's `float_text` and `sort`.
+pravash 2 needs cyrius 6.7.23 or later: it asks for the stdlib's `float_text` and `sort`.
 
 A block of water stepped 100 times (Rust 1.3.0's Quick Start):
 
@@ -96,6 +99,48 @@ sys_exit_group(r);
 
 `fmt_float` is the stdlib's `fmt`, which the bundle doesn't need, so a program that prints this way lists `fmt` in
 its own `[deps] stdlib`.
+
+A heap of sand that falls apart on a rough floor, in 3D:
+
+```cyrius
+include "lib/pravash.cyr"
+
+fn main(): i64 {
+    alloc_init();
+    var solver: PvMpmSolver3d;                    # 24 x 16 x 24 nodes, 5 cm apart; the outermost cells are the wall
+    var nt, nerr = PvMpmSolver3d_new(24, 16, 24, 0.05, &solver);
+    if (is_ok(nt) == 0) { return 1; }
+    solver.wall_friction = 0.6;
+
+    var n = 512;                                  # 8 x 8 x 8 grains, 2.5 cm apart
+    var grains = fl_alloc(n * sizeof(PvFluidParticle));
+    var states = fl_alloc(n * sizeof(PvMpmParticle3d));
+    var sand: PvConstitutiveLaw = PvConstitutiveLaw_drucker_prager(100000.0, 0.3, 35.0);
+    var volume: f64 = 0.025 * 0.025 * 0.025;
+    for (var i = 0; i < n; i = i + 1) {
+        var x: f64 = 0.5 + 0.025 * f64_from(i % 8);
+        var y: f64 = 0.0625 + 0.025 * f64_from(i / 8 % 8);
+        var z: f64 = 0.5 + 0.025 * f64_from(i / 64);
+        var grain: PvFluidParticle = PvFluidParticle_new(PvVec3_new(x, y, z), 1600.0 * volume);
+        var state: PvMpmParticle3d = PvMpmParticle3d_new(sand, volume);
+        memcpy(grains + i * sizeof(PvFluidParticle), &grain, sizeof(PvFluidParticle));
+        memcpy(states + i * sizeof(PvMpmParticle3d), &state, sizeof(PvMpmParticle3d));
+    }
+
+    var down: PvVec3 = PvVec3_new(0.0, -9.81, 0.0);
+    for (var k = 0; k < 200; k = k + 1) {
+        var t, err = solver.step(grains, n, states, n, down, 0.001);
+        if (is_ok(t) == 0) { return 1; }          # PV_ERR_DIVERGED: the step is too long
+    }
+    fl_free(states);
+    fl_free(grains);
+    PvMpmSolver3d_drop(&solver);
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);
+```
 
 **The API follows Rust's** (the [migration guide](docs/guides/migration-2.0.md) has the full mapping):
 - **Names.** Structs are `Pv<Name>` with methods of the Rust names (`solver.step(..)`, `sw.total_volume()`);
@@ -135,6 +180,9 @@ is derived from Rust 1.3.0.
     ([Delestre et al. 2012](https://arxiv.org/abs/1206.4986)).
 - **`sw.use_riemann = 1`** keeps the water's volume at steps up to `sw.cfl_dt(0.25)`. A longer one can take more from a
   cell than it holds, and then makes water. The default scheme keeps the volume whatever the step.
+- **The two MPM solvers differ on purpose.** The 2D one is Rust's: bilinear weights, a transfer that loses energy, and a
+  fluid's viscosity is checked and not used. The 3D one has none of that, but also no threads, and its step is the
+  caller's to choose: no more than a part of dx/√((λ + 2μ)/ρ). A wall of either pushes and never pulls.
 - **Speed:** at 2.0.0 the median benchmark took 4.4× Rust 1.3.0's time, from 0.76× (the small SPH solver steps and the
   DST grid steps are level or faster) to 37× (`create_particle_block`, on the freelist's large blocks). At 8 threads
   the SPH step gains 2.2–3.2×, where Rust's rayon gains 1.05–1.95× ([the record](docs/benchmarks-rust-v-cyrius.md)).

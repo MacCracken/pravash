@@ -1,0 +1,588 @@
+# mpm3d.tcyr — the 3D material point method (ADR 0005), which has no counterpart in Rust 1.3.0.
+#
+# What it is held to: scripts/reference/mpm3d.py, a second implementation in 60-digit arithmetic (its expected values
+# are tests/mpm3d_rows.cyr); conservation of momentum and angular momentum; and cases whose answer is a formula: free
+# fall, a block that slides to a stop, the swing of a column under its own weight, a whirl that viscosity slows. Then
+# the layouts, the refusals, and steps that take no heap.
+
+include "tests/lib.cyr"
+include "tests/mpm3d_rows.cyr"
+
+# The larger of a and |b|, for a running maximum.
+fn worse(a: f64, b: f64): f64 {
+    var x: f64 = f64_abs(b);
+    if (x > a || f64_is_nan(x) == 1) { return x; }
+    return a;
+}
+
+# Prints what was measured, in a form to compare between targets.
+fn told(what: cstring, x: f64) {
+    print("    ", 4);
+    print(what, strlen(what));
+    print(": ", 2);
+    var b: u8[64];
+    var n = fmt_float_serde_buf(x, &b);
+    print(&b, n);
+    println("");
+    return 0;
+}
+
+# Material k of the reference: 0 the fluid, 1 the solid, 2 the sand.
+fn law_of(k): PvConstitutiveLaw {
+    if (k == 0) { return PvConstitutiveLaw_fluid(1000.0, 2.5); }
+    if (k == 1) { return PvConstitutiveLaw_neo_hookean(10000.0, 0.3); }
+    return PvConstitutiveLaw_drucker_prager(10000.0, 0.3, 30.0);
+}
+
+# n particles and n states on the freelist.
+fn room_ps(n): *PvFluidParticle { return _pv_as_particles(fl_alloc(n * sizeof(PvFluidParticle) + 8)); }
+# See room_ps.
+fn room_ms(n): *PvMpmParticle3d { return _pv_as_mpm3d_particles(fl_alloc(n * sizeof(PvMpmParticle3d) + 8)); }
+
+# Particle i of mass m at (x, y, z), at rest, with a state of `law` and reference volume v0.
+fn put(ps: *PvFluidParticle, ms: *PvMpmParticle3d, i, x: f64, y: f64, z: f64, m: f64, law: PvConstitutiveLaw, v0: f64) {
+    var p: PvFluidParticle = PvFluidParticle_new(PvVec3_new(x, y, z), m);
+    var s: PvMpmParticle3d = PvMpmParticle3d_new(law, v0);
+    memcpy(ps + i, &p, sizeof(PvFluidParticle));
+    memcpy(ms + i, &s, sizeof(PvMpmParticle3d));
+    return 0;
+}
+
+# A block of `law` with its corner at (x, y, z): a × b × c particles 0.5·dx apart, density 1000. Returns their number.
+fn block(ps: *PvFluidParticle, ms: *PvMpmParticle3d, law: PvConstitutiveLaw, x: f64, y: f64, z: f64, a, b, c,
+  dx: f64): i64 {
+    var h: f64 = 0.5 * dx;
+    var v0: f64 = h * h * h;
+    var n = 0;
+    for (var k = 0; k < c; k = k + 1) {
+        for (var j = 0; j < b; j = j + 1) {
+            for (var i = 0; i < a; i = i + 1) {
+                var px: f64 = x + (f64_from(i) + 0.5) * h;
+                var py: f64 = y + (f64_from(j) + 0.5) * h;
+                var pz: f64 = z + (f64_from(k) + 0.5) * h;
+                put(ps, ms, n, px, py, pz, 1000.0 * v0, law, v0);
+                n = n + 1;
+            }
+        }
+    }
+    return n;
+}
+
+# A solver that must come up.
+fn solver(s: *PvMpmSolver3d, nx, ny, nz, dx: f64) {
+    var t, v = PvMpmSolver3d_new(nx, ny, nz, dx, s);
+    assert_eq(is_ok(t), 1, "a solver");
+    return 0;
+}
+
+# `count` steps that must all succeed.
+fn steps(s: *PvMpmSolver3d, ps: *PvFluidParticle, ms: *PvMpmParticle3d, n, g: PvVec3, dt: f64, count) {
+    var good = 1;
+    for (var k = 0; k < count; k = k + 1) {
+        var t, v = s.step(ps, n, ms, n, g, dt);
+        if (is_err_result(t) == 1) { good = 0; }
+    }
+    assert_eq(good, 1, "every step is Ok");
+    return 0;
+}
+
+# The kinetic energy of n particles, over half their mass.
+fn liveliness(ps: *PvFluidParticle, n): f64 {
+    var e: f64 = 0.0;
+    for (var i = 0; i < n; i = i + 1) {
+        var p: *PvFluidParticle = ps + i;
+        e = e + p.velocity.x * p.velocity.x + p.velocity.y * p.velocity.y + p.velocity.z * p.velocity.z;
+    }
+    return e;
+}
+
+# The records' sizes and offsets, which the module's own offsets rely on.
+fn test_layouts() {
+    test_group("layouts");
+    var p: PvMpmParticle3d;
+    var s: PvMpmSolver3d;
+    assert_eq(sizeof(PvMat3), 72, "PvMat3");
+    assert_eq(sizeof(PvMpmParticle3d), 200, "PvMpmParticle3d");
+    assert_eq(offsetof(PvMpmParticle3d, affine), _PV_MPM3D_AFFINE, "affine");
+    assert_eq(offsetof(PvMpmParticle3d, model), _PV_MPM3D_MODEL, "model");
+    assert_eq(offsetof(PvMpmParticle3d, volume_0), 192, "volume_0");
+    assert_eq(offsetof(PvMpmSolver3d, nodes), 40, "nodes");
+    return 0;
+}
+
+# Stresses and projections against the reference. The unit is one rounding of the largest term: 2^-53·(λ + 2μ)·max |F|²
+# for a stress, 2^-53·max |F| for a projected gradient.
+fn test_reference_laws() {
+    test_group("stress and cone against 60 digits");
+    var fs: *f64 = _pv_as_f64s(&MPM3D_F);
+    var want: *f64 = _pv_as_f64s(&MPM3D_STRESS);
+    var cone: *f64 = _pv_as_f64s(&MPM3D_CONE);
+    var unit: f64 = 0x3CA0000000000000;   # 2^-53
+    var bad: f64[4];
+    for (var k = 0; k < 4; k = k + 1) { bad[k] = 0.0; }
+    for (var r = 0; r < MPM3D_F_COUNT; r = r + 1) {
+        var big: f64 = 1.0;
+        for (var a = 0; a < 9; a = a + 1) { big = worse(big, fs[9 * r + a]); }
+        for (var k = 0; k < 3; k = k + 1) {
+            var s: PvMpmParticle3d = PvMpmParticle3d_new(law_of(k), 0.001);
+            memcpy(&s, fs + 9 * r, 72);
+            memcpy(&s + _PV_MPM3D_AFFINE, &MPM3D_C, 72);
+            var stiff: f64 = 1000.0;
+            if (k > 0) { stiff = 13461.538461538461; }
+            var t: PvMat3 = s.stress();
+            var got: *f64 = _pv_as_f64s(&t);
+            var j: f64 = s.det_f();
+            for (var a = 0; a < 9; a = a + 1) {
+                var e: f64 = (got[a] * j - want[27 * r + 9 * k + a]) / (unit * stiff * big * big);
+                bad[k] = worse(bad[k], e);
+            }
+            if (k == 2) {
+                _pv_mpm3d_dp_project(_pv_as_law(&s + _PV_MPM3D_MODEL), _pv_as_f64s(&s));
+                got = _pv_as_f64s(&s);
+                for (var a = 0; a < 9; a = a + 1) { bad[3] = worse(bad[3], (got[a] - cone[9 * r + a]) / (unit * big)); }
+            }
+        }
+    }
+    told("fluid, roundings off at most", bad[0]);
+    told("solid", bad[1]);
+    told("sand", bad[2]);
+    told("cone", bad[3]);
+    assert(bad[0] <= 8.0, "the fluid's stress");
+    assert(bad[1] <= 8.0, "the solid's stress");
+    assert(bad[2] <= 16.0, "the sand's stress");
+    assert(bad[3] <= 32.0, "the cone");
+    return 0;
+}
+
+# Four steps of the reference's scene for each material: eight particles that fall slantwise on a rough floor, beside a
+# wall. Compared are places (over dx), velocities (over 1 m/s), C (over 1 m/s over dx) and F.
+fn test_reference_scene() {
+    test_group("four steps against 60 digits");
+    var from: *f64 = _pv_as_f64s(&MPM3D_START);
+    var want: *f64 = _pv_as_f64s(&MPM3D_END);
+    var g: PvVec3 = PvVec3_new(0.0, -9.81, 0.0);
+    var ps: *PvFluidParticle = room_ps(8);
+    var ms: *PvMpmParticle3d = room_ms(8);
+    for (var k = 0; k < 3; k = k + 1) {
+        var s: PvMpmSolver3d;
+        solver(&s, 9, 8, 10, 0.1);
+        s.wall_friction = 0.4;
+        for (var i = 0; i < 8; i = i + 1) {
+            var r: *f64 = from + 24 * (8 * k + i);
+            put(ps, ms, i, r[0], r[1], r[2], 0.1, law_of(k), 0.0001);
+            var p: *PvFluidParticle = ps + i;
+            p.velocity = PvVec3_new(r[3], r[4], r[5]);
+            var m = _pv_addr(ms + i);
+            memcpy(m + _PV_MPM3D_AFFINE, r + 6, 72);
+            memcpy(m, r + 15, 72);
+        }
+        steps(&s, ps, ms, 8, g, 0.0005, 4);
+        var bad: f64 = 0.0;
+        for (var i = 0; i < 8; i = i + 1) {
+            var r: *f64 = want + 24 * (8 * k + i);
+            var p: *PvFluidParticle = ps + i;
+            var m = _pv_addr(ms + i);
+            var c: *f64 = _pv_as_f64s(m + _PV_MPM3D_AFFINE);
+            var f: *f64 = _pv_as_f64s(m);
+            bad = worse(bad, (p.position.x - r[0]) * 10.0);
+            bad = worse(bad, (p.position.y - r[1]) * 10.0);
+            bad = worse(bad, (p.position.z - r[2]) * 10.0);
+            bad = worse(bad, p.velocity.x - r[3]);
+            bad = worse(bad, p.velocity.y - r[4]);
+            bad = worse(bad, p.velocity.z - r[5]);
+            for (var a = 0; a < 9; a = a + 1) {
+                bad = worse(bad, (c[a] - r[6 + a]) * 0.1);
+                bad = worse(bad, f[a] - r[15 + a]);
+            }
+        }
+        told("largest difference", bad);
+        assert(bad <= 0.00000000000001, "within 1e-14");
+        PvMpmSolver3d_drop(&s);
+    }
+    fl_free(_pv_addr(ps));
+    fl_free(_pv_addr(ms));
+    return 0;
+}
+
+# The momentum and the angular momentum of the n particles into out (six words). A particle's own spin is that of its
+# affine velocity: m·(dx²/4)·(C₂₁ − C₁₂, C₀₂ − C₂₀, C₁₀ − C₀₁).
+fn momenta(ps: *PvFluidParticle, ms: *PvMpmParticle3d, n, dx: f64, out: *f64) {
+    for (var a = 0; a < 6; a = a + 1) { out[a] = 0.0; }
+    for (var i = 0; i < n; i = i + 1) {
+        var p: *PvFluidParticle = ps + i;
+        var c: *f64 = _pv_as_f64s(_pv_addr(ms + i) + _PV_MPM3D_AFFINE);
+        var m: f64 = p.mass;
+        var q: f64 = m * dx * dx * 0.25;
+        out[0] = out[0] + m * p.velocity.x;
+        out[1] = out[1] + m * p.velocity.y;
+        out[2] = out[2] + m * p.velocity.z;
+        out[3] = out[3] + m * (p.position.y * p.velocity.z - p.position.z * p.velocity.y) + q * (c[7] - c[5]);
+        out[4] = out[4] + m * (p.position.z * p.velocity.x - p.position.x * p.velocity.z) + q * (c[2] - c[6]);
+        out[5] = out[5] + m * (p.position.x * p.velocity.y - p.position.y * p.velocity.x) + q * (c[3] - c[1]);
+    }
+    return 0;
+}
+
+# A solid block that spins and flies, touching nothing: momentum and angular momentum stay, and most of the energy.
+fn test_conservation() {
+    test_group("a spinning block keeps its momenta");
+    var ps: *PvFluidParticle = room_ps(216);
+    var ms: *PvMpmParticle3d = room_ms(216);
+    var s: PvMpmSolver3d;
+    solver(&s, 20, 20, 20, 0.1);
+    var n = block(ps, ms, PvConstitutiveLaw_neo_hookean(100000.0, 0.3), 0.8, 0.8, 0.8, 6, 6, 6, 0.1);
+    assert_eq(n, 216, "216 particles");
+    for (var i = 0; i < n; i = i + 1) {
+        var p: *PvFluidParticle = ps + i;
+        var x: f64 = p.position.x - 0.95;
+        var y: f64 = p.position.y - 0.95;
+        p.velocity = PvVec3_new(-6.0 * y + 0.2, 6.0 * x - 0.1, 0.15);
+        var c: *f64 = _pv_as_f64s(_pv_addr(ms + i) + _PV_MPM3D_AFFINE);
+        c[1] = -6.0;
+        c[3] = 6.0;
+    }
+    var was: f64[6];
+    var now: f64[6];
+    momenta(ps, ms, n, 0.1, &was);
+    var spun: f64 = liveliness(ps, n);
+    steps(&s, ps, ms, n, PvVec3_new(0.0, 0.0, 0.0), 0.001, 1047);   # one turn
+    momenta(ps, ms, n, 0.1, &now);
+    var off: f64 = 0.0;
+    var turned: f64 = 0.0;
+    for (var a = 0; a < 3; a = a + 1) {
+        off = worse(off, now[a] - was[a]);
+        turned = worse(turned, now[3 + a] - was[3 + a]);
+    }
+    var left: f64 = liveliness(ps, n);
+    told("momentum off", off);
+    told("angular momentum off", turned);
+    told("spin's energy left after a turn", left / spun);
+    assert(off < 0.000000000001, "momentum within 1e-12 kg m/s of 27 kg");
+    assert(turned < 0.000000000001, "angular momentum within 1e-12");
+    assert(left / spun > 0.9, "nine tenths of the energy at least");
+    PvMpmSolver3d_drop(&s);
+    fl_free(_pv_addr(ps));
+    fl_free(_pv_addr(ms));
+    return 0;
+}
+
+# A block in free fall: every particle follows v = g·t and y = y₀ + g·dt²·k(k + 1)/2, for each material.
+fn test_free_fall() {
+    test_group("free fall");
+    var ps: *PvFluidParticle = room_ps(64);
+    var ms: *PvMpmParticle3d = room_ms(64);
+    for (var k = 0; k < 3; k = k + 1) {
+        var s: PvMpmSolver3d;
+        solver(&s, 10, 24, 10, 0.1);
+        var n = block(ps, ms, law_of(k), 0.4, 1.6, 0.4, 4, 4, 4, 0.1);
+        steps(&s, ps, ms, n, PvVec3_new(0.0, -9.81, 0.0), 0.001, 400);
+        var bad: f64 = 0.0;
+        for (var i = 0; i < n; i = i + 1) {
+            var p: *PvFluidParticle = ps + i;
+            var y0: f64 = 1.6 + (f64_from((i / 4) % 4) + 0.5) * 0.05;
+            bad = worse(bad, p.velocity.y + 9.81 * 0.4);
+            bad = worse(bad, p.velocity.x);
+            bad = worse(bad, p.position.y - (y0 - 9.81 * 0.000001 * 80200.0));
+        }
+        told("off", bad);
+        assert(bad < 0.0000000001, "within 1e-10 m and m/s");
+        PvMpmSolver3d_drop(&s);
+    }
+    fl_free(_pv_addr(ps));
+    fl_free(_pv_addr(ms));
+    return 0;
+}
+
+# A block that slides on the floor with friction 0.3 stops after v/(0.3·g) seconds, v²/(2·0.3·g) metres on.
+fn test_friction() {
+    test_group("a block slides to a stop");
+    var ps: *PvFluidParticle = room_ps(128);
+    var ms: *PvMpmParticle3d = room_ms(128);
+    var s: PvMpmSolver3d;
+    solver(&s, 24, 8, 10, 0.1);
+    s.wall_friction = 0.3;
+    var n = block(ps, ms, PvConstitutiveLaw_neo_hookean(100000.0, 0.2), 0.3, 0.1, 0.4, 8, 4, 4, 0.1);
+    var from: f64 = 0.0;
+    for (var i = 0; i < n; i = i + 1) {
+        var p: *PvFluidParticle = ps + i;
+        p.velocity = PvVec3_new(1.5, 0.0, 0.0);
+        from = from + p.position.x;
+    }
+    steps(&s, ps, ms, n, PvVec3_new(0.0, -9.81, 0.0), 0.0005, 1400);
+    var to: f64 = 0.0;
+    var fast: f64 = 0.0;
+    for (var i = 0; i < n; i = i + 1) {
+        var p: *PvFluidParticle = ps + i;
+        to = to + p.position.x;
+        fast = worse(fast, p.velocity.x);
+    }
+    var way: f64 = (to - from) / f64_from(n);
+    var right: f64 = 1.5 * 1.5 / (2.0 * 0.3 * 9.81);
+    told("metres", way);
+    told("by the formula", right);
+    told("speed left", fast);
+    assert(f64_abs(way / right - 1.0) < 0.05, "within 5 %");
+    assert(fast < 0.02, "it stands");
+    PvMpmSolver3d_drop(&s);
+    fl_free(_pv_addr(ps));
+    fl_free(_pv_addr(ms));
+    return 0;
+}
+
+# A column between slippery walls, 1 m high, let go: it swings about its height under its own weight with the period
+# 4·H/c, c = √(M/ρ) being the speed of sound and M = K or λ + 2μ. After half of it the top is lowest, ρ·g·H²/M below
+# where it began, and after all of it back.
+fn test_column() {
+    test_group("a column swings");
+    var ps: *PvFluidParticle = room_ps(160);
+    var ms: *PvMpmParticle3d = room_ms(160);
+    for (var k = 0; k < 2; k = k + 1) {
+        var s: PvMpmSolver3d;
+        solver(&s, 4, 28, 4, 0.05);                  # one cell between the walls
+        var law: PvConstitutiveLaw = PvConstitutiveLaw_fluid(100000.0, 0.0);
+        var stiff: f64 = 100000.0;
+        if (k == 1) { law = PvConstitutiveLaw_neo_hookean(100000.0, 0.3); stiff = 134615.38461538462; }
+        var n = block(ps, ms, law, 0.05, 0.05, 0.05, 2, 40, 2, 0.05);
+        var top: *PvFluidParticle = ps + 39 * 2;
+        var y0: f64 = top.position.y;
+        var c: f64 = f64_sqrt(stiff / 1000.0);
+        var period: f64 = 4.0 / c;
+        var count = f64_to(period / 0.0005 + 0.5);
+        var low: f64 = y0;
+        var at = 0;
+        var good = 1;
+        for (var i = 0; i < count; i = i + 1) {
+            var t, v = s.step(ps, n, ms, n, PvVec3_new(0.0, -9.81, 0.0), 0.0005);
+            if (is_err_result(t) == 1) { good = 0; }
+            if (top.position.y < low) { low = top.position.y; at = i + 1; }
+        }
+        assert_eq(good, 1, "every step is Ok");
+        var deep: f64 = (y0 - low) / (1000.0 * 9.81 / stiff);
+        var when: f64 = f64_from(at) / f64_from(count);
+        told("lowest after this part of the period", when);
+        told("depth over rho g H^2 / M", deep);
+        told("where the top is after a period, over the same", (y0 - top.position.y) / (1000.0 * 9.81 / stiff));
+        assert(f64_abs(when - 0.5) < 0.05, "lowest after half a period, within a tenth of it");
+        assert(f64_abs(deep - 1.0) < 0.1, "as deep as the formula says, within a tenth");
+        assert(f64_abs((y0 - top.position.y) / (1000.0 * 9.81 / stiff)) < 0.1, "back after a period, within a tenth");
+        PvMpmSolver3d_drop(&s);
+    }
+    fl_free(_pv_addr(ps));
+    fl_free(_pv_addr(ms));
+    return 0;
+}
+
+# A whirl u = (sin πx·cos πy, −cos πx·sin πy)/10 in a box of 1 m with slippery walls, in a fluid of `viscosity`, on a
+# grid of `cells` cells a metre: the part of its energy that is left after a second.
+fn whirl(ps: *PvFluidParticle, ms: *PvMpmParticle3d, cells, viscosity: f64): f64 {
+    var s: PvMpmSolver3d;
+    var dx: f64 = 1.0 / f64_from(cells);
+    solver(&s, cells + 3, cells + 3, 4, dx);
+    var n = block(ps, ms, PvConstitutiveLaw_fluid(1000.0, viscosity), dx, dx, dx, 2 * cells, 2 * cells, 2, dx);
+    for (var i = 0; i < n; i = i + 1) {
+        var p: *PvFluidParticle = ps + i;
+        var c: *f64 = _pv_as_f64s(_pv_addr(ms + i) + _PV_MPM3D_AFFINE);
+        var m: *PvMpmParticle3d = ms + i;
+        m.volume_0 = m.volume_0 / 0.95;              # pressed together by 5 %: 50 Pa
+        m.deformation_grad = PvMat3_diagonal(0.95, 1.0, 1.0);
+        var x: f64 = PV_F64_PI * (p.position.x - dx);
+        var y: f64 = PV_F64_PI * (p.position.y - dx);
+        var sx: f64 = _pv_sin(x);
+        var sy: f64 = _pv_sin(y);
+        var cx: f64 = _pv_cos(x);
+        var cy: f64 = _pv_cos(y);
+        p.velocity = PvVec3_new(0.1 * sx * cy, -0.1 * cx * sy, 0.0);
+        c[0] = 0.1 * PV_F64_PI * cx * cy;
+        c[1] = -0.1 * PV_F64_PI * sx * sy;
+        c[3] = -c[1];
+        c[4] = -c[0];
+    }
+    var was: f64 = liveliness(ps, n);
+    steps(&s, ps, ms, n, PvVec3_new(0.0, 0.0, 0.0), 0.01, 100);
+    var left: f64 = liveliness(ps, n) / was;
+    PvMpmSolver3d_drop(&s);
+    return left;
+}
+
+# How fast viscosity takes a whirl's energy, over 4·ν·π², which the Navier–Stokes equations give. The solver takes some
+# by itself, so runs with and without viscosity are compared. On these grids viscosity is a little too weak, by the
+# walls, where a node outside knows nothing of the flow inside. The mistake shrinks with dx (40 cells: 0.982, measured
+# once), and two grids together tell where it goes. The fluid is under pressure because a wall only pushes: a whirl's
+# viscosity pulls at parts of it, and without pressure the fluid comes away there and turns more freely, by 10 % on
+# any grid.
+fn test_viscosity() {
+    test_group("viscosity slows a whirl");
+    var ps: *PvFluidParticle = room_ps(3200);
+    var ms: *PvMpmParticle3d = room_ms(3200);
+    var rate: f64[2];
+    for (var k = 0; k < 2; k = k + 1) {
+        var plain: f64 = whirl(ps, ms, 10 + 10 * k, 0.0);
+        var slowed: f64 = whirl(ps, ms, 10 + 10 * k, 20.0);
+        var ratio: f64 = slowed / plain;
+        var l: f64 = _pv_ln(ratio);
+        rate[k] = -l / (4.0 * 0.02 * PV_F64_PI * PV_F64_PI);
+    }
+    var limit: f64 = 2.0 * rate[1] - rate[0];
+    told("10 cells, rate over the formula's", rate[0]);
+    told("20 cells", rate[1]);
+    told("no cell size at all, from both", limit);
+    assert(rate[1] > rate[0] && rate[1] < 1.0, "a finer grid is nearer");
+    assert(f64_abs(limit - 1.0) < 0.03, "and leads to the formula, within 3 %");
+    fl_free(_pv_addr(ps));
+    fl_free(_pv_addr(ms));
+    return 0;
+}
+
+# A heap of sand falls apart on a rough floor. No grain is outside its cone afterwards: bringing it back changes
+# nothing. And the steps take no heap.
+fn test_sand() {
+    test_group("sand stays in its cone");
+    var ps: *PvFluidParticle = room_ps(512);
+    var ms: *PvMpmParticle3d = room_ms(512);
+    var s: PvMpmSolver3d;
+    solver(&s, 16, 12, 16, 0.1);
+    s.wall_friction = 0.6;
+    var n = block(ps, ms, law_of(2), 0.6, 0.1, 0.6, 8, 8, 8, 0.1);
+    steps(&s, ps, ms, n, PvVec3_new(0.0, -9.81, 0.0), 0.001, 1);
+    var used = alloc_used();
+    steps(&s, ps, ms, n, PvVec3_new(0.0, -9.81, 0.0), 0.001, 399);
+    assert_eq(alloc_used() - used, 0, "399 more steps take no heap");
+    var bad: f64 = 0.0;
+    var high: f64 = 0.0;
+    for (var i = 0; i < n; i = i + 1) {
+        var p: *PvFluidParticle = ps + i;
+        high = worse(high, p.position.y - 0.1);
+        var f: f64[9];
+        memcpy(&f, ms + i, 72);
+        _pv_mpm3d_dp_project(_pv_as_law(_pv_addr(ms + i) + _PV_MPM3D_MODEL), &f);
+        var was: *f64 = _pv_as_f64s(_pv_addr(ms + i));
+        for (var a = 0; a < 9; a = a + 1) { bad = worse(bad, f[a] - was[a]); }
+    }
+    told("changed by a second projection", bad);
+    told("height of 0.4 m left", high);
+    assert(bad < 0.00000000000001, "within 1e-14");
+    assert(high < 0.35, "it slumped");
+    PvMpmSolver3d_drop(&s);
+    fl_free(_pv_addr(ps));
+    fl_free(_pv_addr(ms));
+    return 0;
+}
+
+# Checks that a step is refused with `code` and changes nothing.
+fn refused(s: *PvMpmSolver3d, ps: *PvFluidParticle, n, ms: *PvMpmParticle3d, nm, dt: f64, code, what: cstring) {
+    var a = fl_alloc(2 * sizeof(PvFluidParticle));
+    var b = fl_alloc(2 * sizeof(PvMpmParticle3d));
+    memcpy(a, ps, 2 * sizeof(PvFluidParticle));
+    memcpy(b, ms, 2 * sizeof(PvMpmParticle3d));
+    var t, v = s.step(ps, n, ms, nm, PvVec3_new(0.0, -9.81, 0.0), dt);
+    assert(is_err_result(t) == 1 && v == code, what);
+    var same = memeq(a, ps, 2 * sizeof(PvFluidParticle)) & memeq(b, ms, 2 * sizeof(PvMpmParticle3d));
+    assert_eq(same, 1, "... and nothing changed");
+    fl_free(a);
+    fl_free(b);
+    return 0;
+}
+
+# Every refusal of `PvMpmSolver3d_new` and of a step.
+fn test_refusals() {
+    test_group("refusals");
+    var s: PvMpmSolver3d;
+    var nan: f64 = PV_F64_NAN;
+    var t0, v0 = PvMpmSolver3d_new(3, 8, 8, 0.1, &s);
+    assert(is_err_result(t0) == 1 && v0 == PV_ERR_INVALID_GRID_RESOLUTION, "3 nodes");
+    var t1, v1 = PvMpmSolver3d_new(4294967296, 4294967296, 4, 0.1, &s);
+    assert(is_err_result(t1) == 1 && v1 == PV_ERR_INVALID_GRID_RESOLUTION, "more nodes than can be numbered");
+    var t2, v2 = PvMpmSolver3d_new(8, 8, 8, 0.0, &s);
+    assert(is_err_result(t2) == 1 && v2 == PV_ERR_INVALID_PARAMETER, "a spacing of 0");
+    var tiny: f64 = 1.0;
+    for (var k = 0; k < 1070; k = k + 1) { tiny = tiny * 0.5; }   # 2^-1070
+    var t4, v4 = PvMpmSolver3d_new(8, 8, 8, tiny, &s);
+    assert(is_err_result(t4) == 1 && v4 == PV_ERR_INVALID_PARAMETER, "a spacing without an inverse");
+    var t3, v3 = PvMpmSolver3d_new(1048576, 1048576, 65536, 0.1, &s);
+    assert(is_err_result(t3) == 1 && v3 == PV_ERR_OUT_OF_MEMORY, "more memory than there is");
+    var ps: *PvFluidParticle = room_ps(2);
+    var ms: *PvMpmParticle3d = room_ms(2);
+    put(ps, ms, 0, 0.4, 0.4, 0.4, 0.1, law_of(1), 0.0001);
+    put(ps, ms, 1, 0.45, 0.4, 0.4, 0.1, law_of(2), 0.0001);
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_GRID_RESOLUTION, "a solver that did not come up");
+    solver(&s, 8, 8, 8, 0.1);
+    refused(&s, ps, 2, ms, 2, 0.0, PV_ERR_INVALID_TIMESTEP, "dt = 0");
+    refused(&s, ps, 2, ms, 2, nan, PV_ERR_INVALID_TIMESTEP, "dt = NaN");
+    refused(&s, ps, 2, ms, 1, 0.001, PV_ERR_INVALID_PARAMETER, "fewer states than particles");
+    s.nx = 9;
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_GRID_RESOLUTION, "a size that isn't the nodes'");
+    s.nx = 4611686018427387904;
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_GRID_RESOLUTION, "a size whose product overflows");
+    s.nx = 8;
+    s.dx = 0.0;
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_PARAMETER, "a spacing set to 0");
+    s.dx = 0.1;
+    s.wall_friction = -0.1;
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_PARAMETER, "friction below 0");
+    s.wall_friction = 0.0;
+    var p: *PvFluidParticle = ps + 1;
+    var m: *PvMpmParticle3d = ms + 1;
+    p.position.x = 0.099;
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_PARAMETER, "a particle in the wall");
+    p.position.x = nan;
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_PARAMETER, "a particle nowhere");
+    p.position.x = 0.6;                              # the last place inside
+    p.mass = 0.0;
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_PARAMETER, "no mass");
+    p.mass = 0.1;
+    p.velocity.z = nan;
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_PARAMETER, "a speed that is no number");
+    p.velocity.z = 0.0;
+    m.affine.m12 = nan;
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_PARAMETER, "C that is no number");
+    m.affine.m12 = 0.0;
+    m.deformation_grad = PvMat3_diagonal(-1.0, 1.0, 1.0);
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_PARAMETER, "a particle turned inside out");
+    var st: PvMat3 = m.stress();
+    assert_eq(f64_is_nan(st.m00), 1, "which has no stress");
+    m.deformation_grad = PvMat3_diagonal(1.0, 1.0, 1.0);
+    m.volume_0 = 0.0;
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_PARAMETER, "no volume");
+    m.volume_0 = 0.0001;
+    m.model.poisson_ratio = 0.5;
+    refused(&s, ps, 2, ms, 2, 0.001, PV_ERR_INVALID_PARAMETER, "a Poisson ratio of 0.5");
+    m.model.poisson_ratio = 0.3;
+    var gt, gv = s.step(ps, 2, ms, 2, PvVec3_new(0.0, -9.81, 0.0), 0.001);
+    assert_eq(is_ok(gt), 1, "and then it runs");
+    var et, ev = s.step(ps, 0, ms, 0, PvVec3_new(0.0, -9.81, 0.0), 0.001);
+    assert_eq(is_ok(et), 1, "no particles: Ok");
+    # Too long a step: a stretched solid tears its own particles inside out, and the solver says so.
+    m.model = law_of(1);
+    m.deformation_grad = PvMat3_diagonal(1.8, 1.0, 1.0);
+    var saw = 0;
+    for (var k = 0; k < 50 && saw == 0; k = k + 1) {
+        var dt, dv = s.step(ps, 2, ms, 2, PvVec3_new(0.0, 0.0, 0.0), 0.5);
+        if (is_err_result(dt) == 1) { saw = dv; }
+    }
+    assert_eq(saw, PV_ERR_DIVERGED, "a step that is too long is Err(PV_ERR_DIVERGED)");
+    PvMpmSolver3d_drop(&s);
+    assert_eq(s.nx, 0, "a dropped solver has no size");
+    fl_free(_pv_addr(ps));
+    fl_free(_pv_addr(ms));
+    return 0;
+}
+
+# Runs the suite; returns assert_summary()'s failure count (clamped to 1 below).
+fn main() {
+    alloc_init();
+    test_layouts();
+    test_reference_laws();
+    test_reference_scene();
+    test_conservation();
+    test_free_fall();
+    test_friction();
+    test_column();
+    test_viscosity();
+    test_sand();
+    test_refusals();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

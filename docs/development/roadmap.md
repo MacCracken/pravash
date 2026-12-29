@@ -1,6 +1,6 @@
 # Pravash Roadmap
 
-> Last updated: 2026-12-24 (2.1.0). Planned work only: what is done is in the [CHANGELOG](../../CHANGELOG.md), for 2.0.0
+> Last updated: 2026-12-28 (2.2.0). Planned work only: what is done is in the [CHANGELOG](../../CHANGELOG.md), for 2.0.0
 > and every Rust release before it.
 
 2.0.0, the Cyrius library, was released on 2026-11-13. Its golden corpus (`tests/golden/`, frozen) records what Rust
@@ -82,8 +82,20 @@ external research).
 
 ### mpm
 
-- [ ] **Quadratic B-spline weights and APIC / MLS-MPM transfers.** The linear hat with PIC is dissipative.
-- [ ] **Fluid viscosity in the stress** (1.1.0 audit, deferred again at 1.3.0: it may belong in the grid momentum).
+The 3D solver (2.2.0, [ADR 0005](../adr/0005-the-3d-material-point-method.md)) has what the first two items ask for. They
+stay for the 2D solver, whose rows are recorded.
+
+- [ ] **2D: quadratic B-spline weights and APIC / MLS-MPM transfers.** The linear hat with PIC is dissipative.
+- [ ] **2D: fluid viscosity in the stress** (1.1.0 audit, deferred again at 1.3.0: it may belong in the grid momentum).
+- [ ] **3D: threads**, with the same bits for any number (asked for by tawami, its V4). Scattering to the nodes is the part
+  that can't be split by particles.
+- [ ] **3D: the longest safe step** as a function (V4), from the speed of sound, the particles' speed and viscosity.
+- [ ] **3D: snow** after Stomakhin and others 2013 (V3). A US patent on the method for grains (US 10019827) turned up in a search
+  and has not been read: that comes first.
+- [ ] **3D: other libraries' points** pushed by the grid and pushing back (V5), for cloth and soft solids.
+- [ ] **3D: sand gains volume** when it is pulled apart and pressed together again: the cone's tip forgets how far it was apart.
+  Tampubolon and others 2017 keep account of it. The 2D solver does the same.
+- [ ] **3D: JSON and Debug text** for the new types, when a consumer asks.
 
 ### coupling
 
